@@ -1,0 +1,19 @@
+sources:
+  clinicaltrials_gov:
+    enabled: true
+    mode: http
+  eu_ctis:
+    enabled: true
+    mode: http
+  china_drug_trials:
+    enabled: false
+    mode: probe
+  chictr:
+    enabled: false
+    mode: probe
+  cde_priority_review:
+    enabled: false
+    mode: probe
+  cde_breakthrough_therapy:
+    enabled: false
+    mode: probe

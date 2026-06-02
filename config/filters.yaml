@@ -1,0 +1,31 @@
+# Filter presets for the clinical trial daily monitor.
+# These provide sensible defaults for the Settings dataclass patterns.
+# Each pattern is a compiled Python regex string.
+
+filters:
+  oncology_keyword: >
+    (?:癌|肿瘤|瘤|白血病|淋巴瘤|骨髓瘤|黑色素瘤|肉瘤|实体瘤|恶性|晚期|转移性|
+    cancer|tumou?r|oncology|carcinoma|melanoma|lymphoma|leuk(?:a)?emia|
+    myeloma|sarcoma|neoplasm|malignan|metastatic|solid tumor|nsclc|sclc|
+    glioblastoma|glioma|hepatocellular|urothelial|renal cell|multiple myeloma)
+
+  equivalence_trial: >
+    (?:等效|生物等效|一致性评价|bioequivalence|bio-equivalence|
+    therapeutic equivalence|equivalence study|be study|pk equivalence)
+
+  pharma_sponsor_include: >
+    (?:pharma|pharmaceutical|pharmaceuticals|therapeutics|biotech|bio|biosciences|
+    biologics|biomedical|bioengineering|cell|gene|genomics|lifescience|life science|
+    inc\.?|corp\.?|corporation|company|co\.?|limited|ltd\.?|llc|llp|gmbh|ag|sa|sas|bv|nv|plc|
+    ҩ|药业|制药|医药|生物|生物医药|生物技术|细胞|基因|
+    药物|技术有限公司|医药有限公司|药业有限公司|制药有限公司|有限责任公司|股份有限公司)
+
+  pharma_sponsor_exclude: >
+    (?:university|universidad|college|school|academy|hospital|medical center|medical centre|centre\b|
+    \bclinic\b|clinical center|research center|research centre|institute|foundation|organization|organisation|consortium|alliance|alianza|
+    fundacio|fundacion|fundación|ministry|nyu|langone|
+    faculty|department|laboratory|lab\b|nhs|universit\w*|hospitalier|hopit|
+    institut|istituto|centre hospital|cancer center|cancer centre|medical school|medisch|centrum|hochschule|
+    ricerca clinica|gruppo oncologico|azienda socio sanitaria|sanitaria|territoriale|spedali civili|
+    ospedal\w*|azienda ospedal\w*|cisss|ciusss|yhtymae|yhtyma|大学|学院|学校|医院|医学院|附属|诊所|
+    研究所|研究院|中心|中心医院|卫生院)

@@ -1,0 +1,438 @@
+from __future__ import annotations
+
+from datetime import date
+import re
+import time
+from typing import Iterable
+
+from bs4 import BeautifulSoup
+
+from clinical_monitor.models import NormalizedRecord
+from clinical_monitor.sources.base import BaseSource, run_cleanup_steps
+
+
+from clinical_monitor.constants import DEFAULT_USER_AGENT, STEALTH_SCRIPT
+
+
+HOME_URL = "https://www.chinadrugtrials.org.cn/index.html"
+LIST_URL = "https://www.chinadrugtrials.org.cn/clinicaltrials.searchlist.dhtml"
+DETAIL_URL = "https://www.chinadrugtrials.org.cn/clinicaltrials.searchlistdetail.dhtml"
+DETAIL_URL_TEMPLATE = (
+    "https://www.chinadrugtrials.org.cn/clinicaltrials.searchlistdetail.dhtml"
+    "?id={internal_id}&ckm_index={row_index}"
+)
+DEFAULT_LOOKBACK_DAYS = 1
+MAX_CONSECUTIVE_OLD_PAGES = 20
+MAX_REQUEST_ATTEMPTS = 3
+MAX_OPEN_PAGE_ATTEMPTS = 3
+HOME_PAGE_TIMEOUT_MS = 30000
+MAX_EMPTY_LIST_PAGE_TOLERANCE = 0
+
+
+class ChinaDrugTrialsSource(BaseSource):
+    source_name = "china_drug_trials"
+
+    PHASE_PATTERN = re.compile(
+        r"(?:"
+        r"[ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ]+(?:/[ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ]+)*(?:a|b)?期|"
+        r"[IVX]+(?:/[IVX]+)*(?:a|b)?期|"
+        r"\d+(?:/\d+)*(?:a|b)?期|"
+        r"phase\s*\d+(?:/\d+)*(?:a|b)?"
+        r")",
+        re.IGNORECASE,
+    )
+
+    def fetch_records(self) -> Iterable[NormalizedRecord]:
+        start_date, end_date = self.resolve_date_window(DEFAULT_LOOKBACK_DAYS)
+        current_page = 1
+        consecutive_old_pages = 0
+
+        with self._open_page() as page:
+            while True:
+                list_html = self._fetch_list_html(page, current_page)
+                rows, total_pages = self._parse_list_html(list_html)
+                if not rows:
+                    self._raise_for_unexpected_empty_list_page(current_page)
+
+                page_has_non_old_record = False
+                for row in rows:
+                    detail_html = self._fetch_detail_html(page, row["internal_id"], row["row_index"])
+                    record = self._map_record(row, detail_html)
+                    if record.first_published_date is None:
+                        verified_record = self._verify_record_by_registry_number(
+                            page,
+                            row["registry_number"],
+                            current_row=row,
+                        )
+                        if verified_record is not None:
+                            record = verified_record
+                    if not self.is_before_window(record.first_published_date, start_date):
+                        page_has_non_old_record = True
+                    if self.is_after_window(record.first_published_date, end_date):
+                        continue
+                    if self.is_before_window(record.first_published_date, start_date):
+                        continue
+                    yield record
+                    self.throttle()
+
+                if page_has_non_old_record:
+                    consecutive_old_pages = 0
+                else:
+                    consecutive_old_pages += 1
+
+                if (
+                    current_page >= total_pages
+                    or consecutive_old_pages >= MAX_CONSECUTIVE_OLD_PAGES
+                ):
+                    break
+
+                current_page += 1
+                self.throttle()
+
+    def _raise_for_unexpected_empty_list_page(self, current_page: int) -> None:
+        raise RuntimeError(
+            "ChinaDrugTrials list page returned no rows before pagination completed: "
+            f"page {current_page}"
+        )
+
+    def _open_page(self):
+        try:
+            from playwright.sync_api import sync_playwright
+        except ImportError as exc:
+            raise RuntimeError(
+                "ChinaDrugTrialsSource requires the optional playwright dependency."
+            ) from exc
+
+        playwright_context = sync_playwright().start()
+        browser = None
+        context = None
+        page = None
+
+        for attempt in range(1, MAX_OPEN_PAGE_ATTEMPTS + 1):
+            try:
+                browser = playwright_context.chromium.launch(
+                    headless=True,
+                    args=["--disable-blink-features=AutomationControlled"],
+                )
+                context = browser.new_context(
+                    user_agent=DEFAULT_USER_AGENT,
+                    viewport={"width": 1440, "height": 900},
+                )
+                context.add_init_script(STEALTH_SCRIPT)
+                page = context.new_page()
+                page.goto(HOME_URL, wait_until="domcontentloaded", timeout=HOME_PAGE_TIMEOUT_MS)
+                self._wait_for_page_ready(page)
+                break
+            except Exception as exc:
+                run_cleanup_steps(
+                    self.source_name,
+                    [
+                        ("playwright page", getattr(page, "close", None)),
+                        ("playwright context", getattr(context, "close", None)),
+                        ("playwright browser", getattr(browser, "close", None)),
+                    ],
+                )
+                page = None
+                context = None
+                browser = None
+                if attempt >= MAX_OPEN_PAGE_ATTEMPTS:
+                    run_cleanup_steps(
+                        self.source_name,
+                        [("playwright runtime", getattr(playwright_context, "stop", None))],
+                    )
+                    raise RuntimeError(
+                        f"ChinaDrugTrials home page failed after {MAX_OPEN_PAGE_ATTEMPTS} attempts: {exc}"
+                    ) from exc
+                time.sleep(attempt)
+
+        class _PageSession:
+            def __enter__(self_nonlocal):
+                return page
+
+            def __exit__(self_nonlocal, exc_type, exc, tb):
+                run_cleanup_steps(
+                    self.source_name,
+                    [
+                        ("playwright page", getattr(page, "close", None)),
+                        ("playwright context", getattr(context, "close", None)),
+                        ("playwright browser", getattr(browser, "close", None)),
+                        ("playwright runtime", getattr(playwright_context, "stop", None)),
+                    ],
+                )
+                return False
+
+        return _PageSession()
+
+    def _wait_for_page_ready(self, page) -> None:
+        try:
+            page.wait_for_load_state(
+                "networkidle",
+                timeout=self.settings.china_drug_trials_page_wait_ms,
+            )
+        except Exception:
+            page.wait_for_timeout(self.settings.china_drug_trials_page_wait_ms)
+
+    def _fetch_list_html(self, page, current_page: int) -> str:
+        params = self._build_list_params(current_page)
+        return self._post_html(page, LIST_URL, params, expected_text="CTR")
+
+    def _fetch_detail_html(self, page, internal_id: str, row_index: str) -> str:
+        params = {"id": internal_id, "ckm_index": row_index}
+        return self._post_html(page, DETAIL_URL, params, expected_text="登记号")
+
+    def _post_html(self, page, url: str, params: dict[str, str], expected_text: str | None = None) -> str:
+        last_response: dict[str, object] | None = None
+        for attempt in range(1, MAX_REQUEST_ATTEMPTS + 1):
+            try:
+                response = page.evaluate(
+                    """async ([requestUrl, requestParams]) => {
+                        const response = await fetch(requestUrl, {
+                            method: 'POST',
+                            headers: {
+                                'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+                            },
+                            body: new URLSearchParams(requestParams),
+                            credentials: 'include',
+                        });
+                        return {
+                            ok: response.ok,
+                            status: response.status,
+                            body: await response.text(),
+                        };
+                    }""",
+                    [url, params],
+                )
+            except Exception as exc:
+                if attempt < MAX_REQUEST_ATTEMPTS and self._is_retryable_execution_context_error(exc):
+                    self._refresh_session_page(page, attempt)
+                    continue
+                raise
+            last_response = response
+            if not response["ok"]:
+                if attempt < MAX_REQUEST_ATTEMPTS:
+                    self._backoff_before_retry(page, attempt)
+                    continue
+                raise RuntimeError(f"ChinaDrugTrials request failed: {response['status']} {url}")
+
+            body = str(response["body"])
+            if not self._looks_like_challenge_page(body) and (
+                expected_text is None or expected_text in body
+            ):
+                return body
+
+            if attempt < MAX_REQUEST_ATTEMPTS:
+                self._refresh_session_page(page, attempt)
+
+        status = last_response["status"] if last_response is not None else "unknown"
+        raise RuntimeError(f"ChinaDrugTrials returned an invalid page after retries: {status} {url}")
+
+    def _backoff_before_retry(self, page, attempt: int) -> None:
+        page.wait_for_timeout(1000 * attempt)
+
+    def _refresh_session_page(self, page, attempt: int) -> None:
+        page.goto(HOME_URL, wait_until="load")
+        self._backoff_before_retry(page, attempt)
+
+    def _looks_like_challenge_page(self, html: str) -> bool:
+        normalized = html.strip().lower()
+        if normalized == "<html><head></head><body></body></html>":
+            return True
+        return (
+            'meta id="jlykzlwgyjptkaset9lna"' in normalized
+            and 'meta id="9dhefwqgprzgxep9hpaoag"' in normalized
+        )
+
+    def _is_retryable_execution_context_error(self, exc: Exception) -> bool:
+        return "Execution context was destroyed" in str(exc)
+
+    def _build_list_params(self, current_page: int, registry_number: str = "") -> dict[str, str]:
+        return {
+            "keywords": "",
+            "sort": "desc",
+            "sort2": "",
+            "rule": "CTR",
+            "secondLevel": "0",
+            "currentpage": str(current_page),
+            "reg_no": registry_number,
+            "indication": "",
+            "case_no": "",
+            "drugs_name": "",
+            "appliers": "",
+            "communities": "",
+            "researchers": "",
+            "agencies": "",
+        }
+
+    def _verify_record_by_registry_number(
+        self,
+        page,
+        registry_number: str,
+        current_row: dict[str, str] | None = None,
+    ) -> NormalizedRecord | None:
+        verified_row = self._search_row_by_registry_number(page, registry_number)
+        if verified_row is None:
+            return None
+
+        if current_row is not None and self._is_same_row(current_row, verified_row):
+            return None
+
+        detail_html = self._fetch_detail_html(
+            page,
+            verified_row["internal_id"],
+            verified_row["row_index"],
+        )
+        verified_record = self._map_record(verified_row, detail_html)
+        if verified_record.first_published_date is None:
+            return None
+        return verified_record
+
+    def _is_same_row(self, current_row: dict[str, str], verified_row: dict[str, str]) -> bool:
+        return (
+            current_row.get("internal_id") == verified_row.get("internal_id")
+            and current_row.get("row_index") == verified_row.get("row_index")
+        )
+
+    def _search_row_by_registry_number(self, page, registry_number: str) -> dict[str, str] | None:
+        if not registry_number:
+            return None
+
+        html = self._post_html(
+            page,
+            LIST_URL,
+            self._build_list_params(1, registry_number=registry_number),
+            expected_text=registry_number,
+        )
+        rows, _ = self._parse_list_html(html)
+        for row in rows:
+            if row["registry_number"] == registry_number:
+                return row
+        return None
+
+    def _parse_list_html(self, html: str) -> tuple[list[dict[str, str]], int]:
+        soup = BeautifulSoup(html, "lxml")
+        rows: list[dict[str, str]] = []
+        for table_row in soup.select("table tr"):
+            link = table_row.select_one("a[id][name]")
+            cells = table_row.find_all("td")
+            if not link or len(cells) < 6:
+                continue
+
+            rows.append(
+                {
+                    "internal_id": link.get("id", "").strip(),
+                    "row_index": link.get("name", "").strip(),
+                    "registry_number": cells[1].get_text(" ", strip=True),
+                    "status": cells[2].get_text(" ", strip=True),
+                    "drug": cells[3].get_text(" ", strip=True),
+                    "indication": cells[4].get_text(" ", strip=True),
+                    "title": cells[5].get_text(" ", strip=True),
+                }
+            )
+
+        page_numbers: list[int] = []
+        for link in soup.select("ul.pagination a"):
+            text = link.get_text(" ", strip=True)
+            if text.isdigit():
+                page_numbers.append(int(text))
+
+        total_pages = max(page_numbers) if page_numbers else 1
+        return rows, total_pages
+
+    def _map_record(self, row: dict[str, str], detail_html: str) -> NormalizedRecord:
+        detail_rows = self._parse_detail_rows(detail_html)
+        detail_fields = self._extract_detail_fields(detail_rows)
+        protocol_summary = detail_fields.get("试验专业题目") or row["title"]
+        study_phase = detail_fields.get("试验分期") or self._extract_phase_from_text(
+            detail_fields.get("试验专业题目"),
+            detail_fields.get("试验通俗题目"),
+            row.get("title"),
+        )
+
+        return NormalizedRecord(
+            source=self.source_name,
+            source_record_id=row["registry_number"],
+            registry_number=row["registry_number"],
+            title=detail_fields.get("试验通俗题目") or detail_fields.get("试验专业题目") or row["title"],
+            drug=row["drug"] or detail_fields.get("药物名称"),
+            indication=detail_fields.get("适应症") or row["indication"],
+            protocol_summary=protocol_summary,
+            study_phase=study_phase,
+            primary_endpoint=self._join_endpoint_rows(detail_rows, "主要终点指标及评价时间"),
+            secondary_endpoint=self._join_endpoint_rows(detail_rows, "次要终点指标及评价时间"),
+            sponsor=detail_fields.get("申请人名称"),
+            first_published_date=self._parse_date(detail_fields.get("首次公示信息日期")),
+            detail_url=DETAIL_URL_TEMPLATE.format(
+                internal_id=row["internal_id"],
+                row_index=row["row_index"],
+            ),
+            raw_hash=self.hash_payload(detail_html),
+        )
+
+    def _parse_detail_rows(self, html: str) -> list[list[str]]:
+        soup = BeautifulSoup(html, "lxml")
+        rows: list[list[str]] = []
+        for table_row in soup.select("tr"):
+            cells = [cell.get_text(" ", strip=True) for cell in table_row.find_all(["th", "td"])]
+            cleaned = [cell for cell in cells if cell]
+            if cleaned:
+                rows.append(cleaned)
+        return rows
+
+    def _extract_detail_fields(self, rows: list[list[str]]) -> dict[str, str]:
+        fields: dict[str, str] = {}
+        for row in rows:
+            if len(row) < 2 or len(row) % 2 != 0:
+                continue
+
+            for index in range(0, len(row), 2):
+                label = row[index]
+                value = row[index + 1]
+                if label and value and not value.isdigit():
+                    fields.setdefault(label, value)
+        return fields
+
+    def _join_endpoint_rows(self, rows: list[list[str]], section_title: str) -> str | None:
+        section_rows: list[str] = []
+        in_section = False
+
+        for row in rows:
+            if row[0] == section_title:
+                in_section = True
+                continue
+
+            if not in_section:
+                continue
+
+            if row[0] == "序号":
+                continue
+
+            if not row[0].isdigit():
+                break
+
+            if len(row) > 4:
+                break
+
+            endpoint = row[1].strip() if len(row) > 1 else ""
+            timeframe = row[2].strip() if len(row) > 2 else ""
+            if endpoint and timeframe:
+                section_rows.append(f"{endpoint} ({timeframe})")
+            elif endpoint:
+                section_rows.append(endpoint)
+
+        if not section_rows:
+            return None
+        return " | ".join(section_rows)
+
+    def _parse_date(self, value: str | None) -> date | None:
+        if not value:
+            return None
+        return date.fromisoformat(value[:10])
+
+    def _extract_phase_from_text(self, *values: str | None) -> str | None:
+        for value in values:
+            if not value:
+                continue
+            match = self.PHASE_PATTERN.search(value)
+            if match:
+                return match.group(0).replace(" ", "")
+        return None
