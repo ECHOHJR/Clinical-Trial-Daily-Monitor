@@ -4,6 +4,7 @@ import argparse
 from dataclasses import replace
 from datetime import date
 import json
+import logging
 import sys
 
 from clinical_monitor.config import load_settings
@@ -15,6 +16,13 @@ from clinical_monitor.storage import Database
 def _emit_json(payload: dict) -> None:
     sys.stdout.write(json.dumps(payload, ensure_ascii=True) + "\n")
     sys.stdout.flush()
+
+
+def _configure_logging() -> None:
+    logging.basicConfig(
+        level=logging.WARNING,
+        format="%(message)s",
+    )
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -59,6 +67,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main() -> None:
+    _configure_logging()
     args = build_parser().parse_args()
     try:
         settings = load_settings()

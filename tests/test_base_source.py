@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import date
+from pathlib import Path
 
 from clinical_monitor.config import Settings, load_settings
 from clinical_monitor.sources.base import BaseSource, build_source_registry
@@ -89,6 +90,59 @@ def test_load_settings_anchors_default_paths_to_project_root(monkeypatch) -> Non
     assert settings.export_dir.parent.name == "data"
     assert settings.raw_dir.name == "raw"
     assert settings.translation_cache_path.name == "title_translation_cache.json"
+
+
+def test_load_settings_prefers_project_browser_over_playwright_browser(monkeypatch, tmp_path) -> None:
+    project_browser = tmp_path / "browser" / "chrome-win64" / "chrome.exe"
+    project_browser.parent.mkdir(parents=True)
+    project_browser.write_text("browser", encoding="utf-8")
+    playwright_browser = tmp_path / "pw" / "chrome.exe"
+    playwright_browser.parent.mkdir(parents=True)
+    playwright_browser.write_text("browser", encoding="utf-8")
+
+    monkeypatch.delenv("CLINICAL_MONITOR_NMPA_BROWSER_EXECUTABLE", raising=False)
+    monkeypatch.setattr("clinical_monitor.config.settings._PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr(
+        "clinical_monitor.config.settings._resolve_playwright_chromium_executable",
+        lambda: playwright_browser,
+    )
+
+    settings = load_settings()
+
+    assert settings.nmpa_browser_executable_path == project_browser
+
+
+def test_load_settings_uses_playwright_browser_when_project_browser_missing(monkeypatch, tmp_path) -> None:
+    playwright_browser = tmp_path / "pw" / "chrome.exe"
+    playwright_browser.parent.mkdir(parents=True)
+    playwright_browser.write_text("browser", encoding="utf-8")
+
+    monkeypatch.delenv("CLINICAL_MONITOR_NMPA_BROWSER_EXECUTABLE", raising=False)
+    monkeypatch.setattr("clinical_monitor.config.settings._PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr(
+        "clinical_monitor.config.settings._resolve_playwright_chromium_executable",
+        lambda: playwright_browser,
+    )
+
+    settings = load_settings()
+
+    assert settings.nmpa_browser_executable_path == playwright_browser
+
+
+def test_load_settings_prefers_explicit_browser_over_other_candidates(monkeypatch, tmp_path) -> None:
+    explicit_browser = tmp_path / "custom" / "chrome.exe"
+    explicit_browser.parent.mkdir(parents=True)
+    explicit_browser.write_text("browser", encoding="utf-8")
+
+    monkeypatch.setenv("CLINICAL_MONITOR_NMPA_BROWSER_EXECUTABLE", str(explicit_browser))
+    monkeypatch.setattr(
+        "clinical_monitor.config.settings._resolve_playwright_chromium_executable",
+        lambda: Path("C:/playwright/chrome.exe"),
+    )
+
+    settings = load_settings()
+
+    assert settings.nmpa_browser_executable_path == explicit_browser
 
 
 def test_build_source_registry_includes_nmpa_by_default() -> None:

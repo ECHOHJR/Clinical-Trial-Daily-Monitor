@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import json
 import os
+import platform
 from typing import Optional
 from dataclasses import dataclass, field
 from datetime import date
@@ -29,6 +31,73 @@ def _resolve_packaged_nmpa_browser_executable() -> Path | None:
         if candidate.exists():
             return candidate
     return None
+
+
+def _resolve_playwright_chromium_executable() -> Path | None:
+    try:
+        import playwright
+    except ImportError:
+        return None
+
+    package_root = Path(playwright.__file__).resolve().parent
+    browsers_json_path = package_root / "driver" / "package" / "browsers.json"
+    browser_root = _resolve_playwright_browser_root()
+    chromium_relative_path = _playwright_chromium_relative_path()
+
+    try:
+        payload = json.loads(browsers_json_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+
+    for browser in payload.get("browsers", []):
+        if browser.get("name") != "chromium":
+            continue
+        revision = browser.get("revision")
+        if not revision:
+            continue
+        executable_path = browser_root / f"chromium-{revision}" / chromium_relative_path
+        if executable_path.exists():
+            return executable_path
+
+    for candidate_root in sorted(browser_root.glob("chromium-*"), reverse=True):
+        executable_path = candidate_root / chromium_relative_path
+        if executable_path.exists():
+            return executable_path
+
+    return None
+
+
+def _resolve_playwright_browser_root() -> Path:
+    configured = os.getenv("PLAYWRIGHT_BROWSERS_PATH")
+    if configured and configured != "0":
+        return Path(configured)
+
+    system = platform.system()
+    if system == "Windows":
+        return Path.home() / "AppData" / "Local" / "ms-playwright"
+    if system == "Darwin":
+        return Path.home() / "Library" / "Caches" / "ms-playwright"
+    return Path.home() / ".cache" / "ms-playwright"
+
+
+def _playwright_chromium_relative_path() -> Path:
+    system = platform.system()
+    if system == "Windows":
+        return Path("chrome-win64") / "chrome.exe"
+    if system == "Darwin":
+        return Path("chrome-mac") / "Chromium.app" / "Contents" / "MacOS" / "Chromium"
+    return Path("chrome-linux") / "chrome"
+
+
+def _resolve_nmpa_browser_executable_path() -> Path | None:
+    if browser_path := _get_optional_str("CLINICAL_MONITOR_NMPA_BROWSER_EXECUTABLE"):
+        return Path(browser_path)
+
+    packaged_browser = _resolve_packaged_nmpa_browser_executable()
+    if packaged_browser is not None:
+        return packaged_browser
+
+    return _resolve_playwright_chromium_executable()
 
 
 @dataclass(frozen=True)
@@ -153,11 +222,7 @@ def load_settings() -> Settings:
             "CLINICAL_MONITOR_NMPA_BROWSER_CHANNEL",
             "chrome",
         ),
-        nmpa_browser_executable_path=(
-            Path(browser_path)
-            if (browser_path := _get_optional_str("CLINICAL_MONITOR_NMPA_BROWSER_EXECUTABLE"))
-            else _resolve_packaged_nmpa_browser_executable()
-        ),
+        nmpa_browser_executable_path=_resolve_nmpa_browser_executable_path(),
         nmpa_browser_version_main=_get_optional_int("CLINICAL_MONITOR_NMPA_BROWSER_VERSION_MAIN"),
         nmpa_headless=_get_bool("CLINICAL_MONITOR_NMPA_HEADLESS", False),
         cde_page_wait_ms=int(os.getenv("CLINICAL_MONITOR_CDE_PAGE_WAIT_MS", "3000")),

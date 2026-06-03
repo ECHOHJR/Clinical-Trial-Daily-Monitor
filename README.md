@@ -165,6 +165,8 @@ python -m playwright install chromium
 
 提示：首次下载 Chromium 运行时体积较大，网络较慢时可能需要较长时间，属于正常现象。
 
+补充说明：这一步下载的 Chromium 不仅供 CDE 和 China Drug Trials 的 Playwright 路径使用；当未显式指定 NMPA 浏览器路径、且项目目录内也没有浏览器副本时，NMPA 也会优先尝试复用这份已安装的 Chromium，再回退到系统 Chrome 或 Edge。
+
 说明：如果你计划使用 `python scripts/run_cli.py run-all --date YYYY-MM-DD` 抓取默认全部数据源，步骤 4 和步骤 5 都建议视为必做步骤。否则浏览器型数据源（如 CDE、China Drug Trials、NMPA 相关）会在运行中失败，并在结果里显示 failed。
 
 说明：
@@ -282,7 +284,7 @@ python scripts/run_cli.py run-all --date 2026-05-08
 python scripts/run_cli.py export-daily --date 2026-05-11
 ```
 
-提示：运行过程中可能会看到谷歌浏览器自动打开和关闭，这是浏览器型数据源抓取时的正常行为，可以不用处理。
+提示：默认情况下，NMPA 相关抓取会以可见浏览器模式运行，因为该站点对无头模式更容易触发拦截。若需尝试无头模式，可通过设置 `CLINICAL_MONITOR_NMPA_HEADLESS=true` 临时切换。
 
 如果你希望减少手工输入，也可以使用项目根目录下的 `run_monitor_for_date.bat` 进行一键运行。
 
@@ -311,8 +313,9 @@ python scripts/run_cli.py export-daily --date 2026-05-11
 
 - China Drug Trials 和 CDE 可使用 Playwright 支持的请求方式。
 - NMPA 批准公告抓取使用 Selenium 和 `undetected-chromedriver` 应对目标站点的反爬机制。
-- 首次启用 Playwright 时，除了安装 Python 包，还应执行 `python -m playwright install chromium` 下载浏览器运行时。
-- NMPA 批准公告抓取依赖本机可用的 Chromium 内核浏览器；通常使用已安装的 Chrome 即可，必要时也可手动指定浏览器路径或主版本号。
+- NMPA 相关抓取默认以可见浏览器模式运行，以降低无头模式被目标站点拦截的概率；如需尝试无头模式，可设置 `CLINICAL_MONITOR_NMPA_HEADLESS=true`。
+- 首次启用 Playwright 时，除了安装 Python 包，还应执行 `python -m playwright install chromium` 下载浏览器运行时；这份 Chromium 在满足条件时也会被 NMPA 复用。
+- NMPA 批准公告抓取依赖可用的 Chromium 内核浏览器；程序会优先按下面顺序寻找浏览器：显式配置的 `CLINICAL_MONITOR_NMPA_BROWSER_EXECUTABLE`、项目目录内的浏览器副本、Playwright 已安装的 Chromium，最后才回退到本机已安装的 Chrome 或 Edge。
 - 如果本机浏览器主版本与自动下载的驱动不匹配，程序会尝试根据启动报错或本地浏览器信息回退一次，但这并不保证所有环境都能自动修复。
 - 某些站点存在临时网络波动、限流或反爬验证，即使依赖安装完整，单次运行也可能失败或需要重试。
 - 可通过 `CLINICAL_MONITOR_CDE_PAGE_WAIT_MS`、`CLINICAL_MONITOR_CHINA_DRUG_TRIALS_PAGE_WAIT_MS` 和 `CLINICAL_MONITOR_NMPA_PAGE_WAIT_SECONDS` 调整页面预热等待时间。

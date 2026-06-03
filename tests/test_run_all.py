@@ -6,7 +6,9 @@ from datetime import date
 from clinical_monitor.config import Settings
 from clinical_monitor.models import NormalizedRecord
 from clinical_monitor.pipelines.run_all import run_all_sources, run_single_source
+from clinical_monitor.pipelines.run_all import SourceRunResult
 from clinical_monitor.sources.base import BaseSource
+from clinical_monitor.sources.nmpa_approval import NMPAApprovalSource
 from clinical_monitor.storage import Database
 
 
@@ -26,6 +28,15 @@ class _FailingStubSource(BaseSource):
 
     def fetch_records(self):
         raise RuntimeError("temporary upstream timeout")
+
+
+class _StubNMPASource(NMPAApprovalSource):
+    def __init__(self, settings: Settings, source_name: str) -> None:
+        super().__init__(settings)
+        self.source_name = source_name
+
+    def fetch_records(self):
+        return []
 
 
 def test_run_single_source_replaces_existing_records_for_explicit_date_window(
@@ -135,3 +146,39 @@ def test_run_all_sources_continues_after_single_source_failure(tmp_path, monkeyp
     database = Database(db_path)
     stored_records = database.get_records_by_first_published_date(date(2026, 5, 13))
     assert [record.registry_number for record in stored_records] == ["CTR20261674"]
+
+
+def test_run_all_sources_runs_nmpa_sources_without_shared_driver(tmp_path, monkeypatch) -> None:
+    db_path = tmp_path / "clinical_monitor.db"
+    settings = replace(
+        Settings(db_path=db_path, export_dir=tmp_path / "exports"),
+        capture_start_date=date(2026, 5, 13),
+        capture_end_date=date(2026, 5, 13),
+    )
+    monkeypatch.setattr(
+        "clinical_monitor.pipelines.run_all.build_source_registry",
+        lambda configured_settings: {
+            "nmpa_approval": _StubNMPASource(configured_settings, "nmpa_approval"),
+            "nmpa_innovation_drug": _StubNMPASource(configured_settings, "nmpa_innovation_drug"),
+        },
+    )
+    monkeypatch.setattr(
+        "clinical_monitor.pipelines.run_all.export_daily_report",
+        lambda configured_settings, report_date: None,
+    )
+    calls: list[tuple[str, bool]] = []
+
+    def _fake_run_source(database, source_name, source, *, raise_on_error, shared_driver=None):
+        calls.append((source_name, shared_driver is not None))
+        return SourceRunResult(source=source_name, status="completed")
+
+    monkeypatch.setattr("clinical_monitor.pipelines.run_all._run_source", _fake_run_source)
+
+    results = run_all_sources(settings)
+
+    assert results["nmpa_approval"].status == "completed"
+    assert results["nmpa_innovation_drug"].status == "completed"
+    assert calls == [
+        ("nmpa_approval", False),
+        ("nmpa_innovation_drug", False),
+    ]

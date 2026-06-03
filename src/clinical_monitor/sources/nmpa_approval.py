@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import errno
+import json
+import logging
 import platform
 import re
 import shutil
@@ -12,6 +14,7 @@ from datetime import date
 from pathlib import Path
 from threading import Lock
 from typing import Iterable
+from urllib.error import URLError
 from urllib.parse import urljoin, urlparse
 
 from bs4 import BeautifulSoup
@@ -38,7 +41,10 @@ CONTENT_SELECTORS = (
     "body",
 )
 _NMPA_DRIVER_CREATE_LOCK = Lock()
+_NMPA_BROWSER_VERSION_CACHE_LOCK = Lock()
+_NMPA_BROWSER_VERSION_CACHE: dict[str, int] = {}
 MAX_DRIVER_CREATE_ATTEMPTS = 3
+logger = logging.getLogger(__name__)
 
 
 class NMPAApprovalSource(BaseSource):
@@ -91,27 +97,66 @@ class NMPAApprovalSource(BaseSource):
         profile_dir = Path(tempfile.mkdtemp(prefix="clinical-monitor-nmpa-"))
 
         with _NMPA_DRIVER_CREATE_LOCK:
-            driver = self._create_driver_with_retries(
-                uc,
-                browser_executable_path,
-                version_main,
-                profile_dir,
-                SessionNotCreatedException,
-            )
+            try:
+                driver = self._create_driver_with_retries(
+                    uc,
+                    browser_executable_path,
+                    version_main,
+                    profile_dir,
+                    SessionNotCreatedException,
+                )
+            except Exception as exc:
+                logger.error(
+                    "%s：浏览器启动失败。%s",
+                    self._display_name(),
+                    self._describe_driver_init_error(exc),
+                )
+                run_cleanup_steps(
+                    self.source_name,
+                    [
+                        ("failed driver init browser processes", lambda: self._cleanup_browser_processes(profile_dir, None)),
+                        ("failed driver init temp profile", lambda: shutil.rmtree(profile_dir, ignore_errors=True)),
+                    ],
+                )
+                raise
         try:
             yield driver
         finally:
-            browser_pid = getattr(driver, "browser_pid", None)
-            process_cleanup = lambda: self._cleanup_browser_processes(profile_dir, browser_pid)
-            run_cleanup_steps(
-                self.source_name,
-                [
-                    ("selenium driver", getattr(driver, "quit", None)),
-                    ("selenium browser processes", process_cleanup),
-                    ("selenium service", getattr(getattr(driver, "service", None), "stop", None)),
-                    ("selenium temp profile", lambda: shutil.rmtree(profile_dir, ignore_errors=True)),
-                ],
-            )
+            self._cleanup_successful_driver_session(driver, profile_dir)
+
+    def _cleanup_successful_driver_session(self, driver, profile_dir: Path) -> None:
+        browser_pid = getattr(driver, "browser_pid", None)
+        service = getattr(driver, "service", None)
+        service_pid = self._service_process_pid(service)
+        run_cleanup_steps(
+            self.source_name,
+            [
+                ("selenium browser windows", lambda: self._close_driver_windows(driver)),
+                ("selenium driver", getattr(driver, "quit", None)),
+                ("selenium service", getattr(service, "stop", None)),
+                ("selenium browser processes", lambda: self._cleanup_browser_processes(profile_dir, browser_pid)),
+                ("selenium service processes", lambda: self._cleanup_browser_processes(profile_dir, service_pid)),
+                ("selenium browser processes recheck", lambda: self._cleanup_browser_processes(profile_dir, None)),
+                ("selenium temp profile", lambda: shutil.rmtree(profile_dir, ignore_errors=True)),
+            ],
+        )
+
+    def _service_process_pid(self, service) -> int | None:
+        process = getattr(service, "process", None)
+        return getattr(process, "pid", None)
+
+    def _close_driver_windows(self, driver) -> None:
+        try:
+            window_handles = list(getattr(driver, "window_handles", []) or [])
+        except Exception:
+            return
+
+        for handle in reversed(window_handles):
+            try:
+                driver.switch_to.window(handle)
+                driver.close()
+            except Exception:
+                continue
 
     def _build_driver_options(self, uc, profile_dir: Path):
         options = uc.ChromeOptions()
@@ -163,6 +208,7 @@ class NMPAApprovalSource(BaseSource):
                     profile_dir,
                 )
             except session_not_created_exception as exc:
+                self._cleanup_failed_driver_attempt(profile_dir, attempt, exc)
                 fallback_version = self._resolve_fallback_browser_major_version(
                     str(exc),
                     browser_executable_path,
@@ -173,6 +219,12 @@ class NMPAApprovalSource(BaseSource):
                 requested_version = fallback_version
                 last_error = exc
             except OSError as exc:
+                logger.warning(
+                    "%s：浏览器启动时遇到网络或系统问题，正在重试。%s",
+                    self._display_name(),
+                    self._describe_driver_init_error(exc),
+                )
+                self._cleanup_failed_driver_attempt(profile_dir, attempt, exc)
                 if not self._is_retryable_driver_exists_error(exc):
                     raise
                 last_error = exc
@@ -184,6 +236,20 @@ class NMPAApprovalSource(BaseSource):
 
         assert last_error is not None
         raise last_error
+
+    def _describe_driver_init_error(self, exc: Exception) -> str:
+        if isinstance(exc, URLError):
+            return f"可能是网络连接超时或被本机网络环境拦截：{exc}"
+        message = str(exc)
+        if "urlopen error" in message or "WinError 10060" in message:
+            return f"可能是网络连接超时或被本机网络环境拦截：{message}"
+        current_version = self._extract_browser_major_version_from_error(message)
+        if "only supports Chrome version" in message and current_version is not None:
+            return f"当前电脑上的 Chrome 主版本是 {current_version}，程序正在尝试切换到兼容版本。"
+        return message
+
+    def _cleanup_failed_driver_attempt(self, profile_dir: Path, attempt: int, exc: Exception) -> None:
+        self._cleanup_browser_processes(profile_dir, None)
 
     def _is_retryable_driver_exists_error(self, exc: OSError) -> bool:
         if isinstance(exc, FileExistsError):
@@ -229,31 +295,57 @@ class NMPAApprovalSource(BaseSource):
 
     def _cleanup_browser_processes_windows(self, profile_dir: Path, browser_pid: int | None) -> None:
         if browser_pid is not None:
-            subprocess.run(
-                ["taskkill", "/PID", str(browser_pid), "/T", "/F"],
-                check=False,
-                capture_output=True,
-                text=True,
-                timeout=15,
-            )
+            self._taskkill_process_tree_windows(browser_pid)
         if not profile_dir.exists():
             return
+
+        target_pids = self._list_browser_process_pids_windows(profile_dir)
+        for pid in target_pids:
+            if pid == browser_pid:
+                continue
+            self._taskkill_process_tree_windows(pid)
+
+    def _taskkill_process_tree_windows(self, pid: int) -> None:
+        subprocess.run(
+            ["taskkill", "/PID", str(pid), "/T", "/F"],
+            check=False,
+            capture_output=True,
+            timeout=15,
+        )
+
+    def _list_browser_process_pids_windows(self, profile_dir: Path) -> list[int]:
         escaped_profile = str(profile_dir).replace("'", "''")
         command = (
             "$profilePath = '" + escaped_profile + "';"
             "$targets = Get-CimInstance Win32_Process | Where-Object {"
             " $_.CommandLine -and $_.CommandLine -like ('*' + $profilePath + '*') -and ("
             " $_.Name -ieq 'chrome.exe' -or $_.Name -ieq 'msedge.exe' -or $_.Name -ieq 'chromium.exe'"
-            " ) };"
-            "$targets | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"
+            " ) } | Select-Object -ExpandProperty ProcessId;"
+            "if ($targets) { $targets | ConvertTo-Json -Compress }"
         )
-        subprocess.run(
+        completed = subprocess.run(
             ["powershell", "-NoProfile", "-Command", command],
             check=False,
             capture_output=True,
-            text=True,
             timeout=15,
         )
+        if completed.returncode != 0:
+            return []
+
+        output = completed.stdout.decode("utf-8", errors="ignore").strip()
+        if not output:
+            return []
+
+        try:
+            decoded = json.loads(output)
+        except json.JSONDecodeError:
+            return []
+
+        if isinstance(decoded, int):
+            return [decoded]
+        if isinstance(decoded, list):
+            return [pid for pid in decoded if isinstance(pid, int)]
+        return []
 
     def _cleanup_browser_processes_posix(self, profile_dir: Path, browser_pid: int | None) -> None:
         if browser_pid is not None:
@@ -261,14 +353,12 @@ class NMPAApprovalSource(BaseSource):
                 ["pkill", "-TERM", "-P", str(browser_pid)],
                 check=False,
                 capture_output=True,
-                text=True,
                 timeout=15,
             )
             subprocess.run(
                 ["kill", "-9", str(browser_pid)],
                 check=False,
                 capture_output=True,
-                text=True,
                 timeout=15,
             )
         if not profile_dir.exists():
@@ -277,7 +367,6 @@ class NMPAApprovalSource(BaseSource):
             ["pkill", "-f", str(profile_dir)],
             check=False,
             capture_output=True,
-            text=True,
             timeout=15,
         )
 
@@ -327,8 +416,30 @@ class NMPAApprovalSource(BaseSource):
             return self.settings.nmpa_browser_version_main
         if executable_path is None:
             return None
+        cache_key = str(executable_path).lower()
+        with _NMPA_BROWSER_VERSION_CACHE_LOCK:
+            cached_version = _NMPA_BROWSER_VERSION_CACHE.get(cache_key)
+        if cached_version is not None:
+            return cached_version
 
-        return self._resolve_browser_major_version_from_binary(executable_path)
+        detected_version = self._resolve_browser_major_version_from_binary(executable_path)
+        if detected_version is None:
+            return None
+        with _NMPA_BROWSER_VERSION_CACHE_LOCK:
+            _NMPA_BROWSER_VERSION_CACHE[cache_key] = detected_version
+        return detected_version
+
+    def _cache_browser_major_version(self, executable_path: Path | None, version: int | None) -> None:
+        if executable_path is None or version is None:
+            return
+        cache_key = str(executable_path).lower()
+        with _NMPA_BROWSER_VERSION_CACHE_LOCK:
+            _NMPA_BROWSER_VERSION_CACHE[cache_key] = version
+
+    def _display_name(self) -> str:
+        if self.source_name == "nmpa_innovation_drug":
+            return "NMPA 创新药"
+        return "NMPA 批准公告"
 
     def _resolve_fallback_browser_major_version(
         self,
@@ -341,6 +452,7 @@ class NMPAApprovalSource(BaseSource):
             fallback_version = self._detect_browser_major_version(executable_path)
         if fallback_version is None or fallback_version == requested_version:
             return None
+        self._cache_browser_major_version(executable_path, fallback_version)
         return fallback_version
 
     def _extract_browser_major_version_from_error(self, error_message: str) -> int | None:
@@ -361,13 +473,13 @@ class NMPAApprovalSource(BaseSource):
                 [str(executable_path), "--version"],
                 check=True,
                 capture_output=True,
-                text=True,
                 timeout=10,
             )
         except (OSError, subprocess.SubprocessError):
             return None
 
-        match = re.search(r"(\d+)\.\d+\.\d+\.\d+", completed.stdout)
+        stdout = completed.stdout.decode("utf-8", errors="ignore")
+        match = re.search(r"(\d+)\.\d+\.\d+\.\d+", stdout)
         if match is None:
             return None
         return int(match.group(1))

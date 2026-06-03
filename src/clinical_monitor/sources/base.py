@@ -19,6 +19,13 @@ logger = logging.getLogger(__name__)
 T = TypeVar("T")
 
 
+def _should_suppress_cleanup_warning(label: str, exc: Exception) -> bool:
+    if label != "selenium service":
+        return False
+    message = str(exc)
+    return "WinError 10054" in message or "远程主机强迫关闭了一个现有的连接" in message
+
+
 def run_cleanup_steps(owner: str, steps: Sequence[tuple[str, Callable[[], object] | None]]) -> None:
     for label, step in steps:
         if step is None:
@@ -26,6 +33,8 @@ def run_cleanup_steps(owner: str, steps: Sequence[tuple[str, Callable[[], object
         try:
             step()
         except Exception as exc:
+            if _should_suppress_cleanup_warning(label, exc):
+                continue
             logger.warning("%s cleanup failed for %s: %s", owner, label, exc)
 
 

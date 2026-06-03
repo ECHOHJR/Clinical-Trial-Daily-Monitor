@@ -2,8 +2,13 @@
 
 from datetime import date
 from pathlib import Path
+import subprocess
 
+import pytest
+
+import clinical_monitor.sources.nmpa_approval as nmpa_approval_module
 from clinical_monitor.config import Settings
+from clinical_monitor.models import NormalizedRecord
 from clinical_monitor.sources.nmpa_approval import NMPAApprovalSource
 
 
@@ -190,6 +195,21 @@ def test_resolve_fallback_browser_major_version_prefers_error_version_over_reque
     assert fallback_version == 147
 
 
+def test_resolve_fallback_browser_major_version_caches_detected_value_from_error() -> None:
+    source = NMPAApprovalSource(Settings())
+    browser_path = Path("C:/Program Files/Google/Chrome/Application/chrome.exe")
+    nmpa_approval_module._NMPA_BROWSER_VERSION_CACHE.clear()
+
+    fallback_version = source._resolve_fallback_browser_major_version(
+        "Current browser version is 148.0.7778.181",
+        browser_path,
+        149,
+    )
+
+    assert fallback_version == 148
+    assert nmpa_approval_module._NMPA_BROWSER_VERSION_CACHE[str(browser_path).lower()] == 148
+
+
 def test_create_driver_uses_version_specific_driver_binary(monkeypatch, tmp_path) -> None:
     source = NMPAApprovalSource(Settings())
     captured_kwargs: dict[str, object] = {}
@@ -224,6 +244,26 @@ def test_create_driver_uses_version_specific_driver_binary(monkeypatch, tmp_path
     )
 
 
+def test_resolve_browser_major_version_caches_detected_version(monkeypatch) -> None:
+    source = NMPAApprovalSource(Settings())
+    browser_path = Path("C:/Program Files/Google/Chrome/Application/chrome.exe")
+    detect_calls: list[Path] = []
+    nmpa_approval_module._NMPA_BROWSER_VERSION_CACHE.clear()
+
+    def _fake_resolve_from_binary(executable_path: Path) -> int | None:
+        detect_calls.append(executable_path)
+        return 148
+
+    monkeypatch.setattr(source, "_resolve_browser_major_version_from_binary", _fake_resolve_from_binary)
+
+    first = source._resolve_browser_major_version(browser_path)
+    second = source._resolve_browser_major_version(browser_path)
+
+    assert first == 148
+    assert second == 148
+    assert detect_calls == [browser_path]
+
+
 def test_create_driver_with_retries_recovers_from_file_exists_conflict(monkeypatch, tmp_path) -> None:
     source = NMPAApprovalSource(Settings())
     source_dir = tmp_path / "undetected" / "chromedriver-win32"
@@ -250,7 +290,9 @@ def test_create_driver_with_retries_recovers_from_file_exists_conflict(monkeypat
         return object()
 
     sleep_calls: list[float] = []
+    cleanup_calls: list[Path] = []
     monkeypatch.setattr(source, "_create_driver", _fake_create_driver)
+    monkeypatch.setattr(source, "_cleanup_failed_driver_attempt", lambda profile_dir, attempt, exc: cleanup_calls.append(profile_dir))
     monkeypatch.setattr("clinical_monitor.sources.nmpa_approval.time.sleep", lambda seconds: sleep_calls.append(seconds))
 
     driver = source._create_driver_with_retries(
@@ -263,6 +305,7 @@ def test_create_driver_with_retries_recovers_from_file_exists_conflict(monkeypat
 
     assert driver is not None
     assert create_calls == [147, 147]
+    assert cleanup_calls == [tmp_path / "profile"]
     assert sleep_calls == [1.0]
     assert not target_path.exists()
 
@@ -302,4 +345,96 @@ def test_load_page_html_calls_wait_for_page_ready(monkeypatch) -> None:
     assert driver.urls == ["https://example.test/page"]
     assert wait_calls == [driver]
     assert html == "<html><body>ok</body></html>"
+
+
+def test_close_driver_windows_closes_each_automation_window() -> None:
+    source = NMPAApprovalSource(Settings())
+    closed_handles: list[str] = []
+    switched_handles: list[str] = []
+
+    class _SwitchTo:
+        def window(self, handle: str) -> None:
+            switched_handles.append(handle)
+
+    class _Driver:
+        def __init__(self) -> None:
+            self.window_handles = ["main", "popup", "challenge"]
+            self.switch_to = _SwitchTo()
+
+        def close(self) -> None:
+            closed_handles.append(switched_handles[-1])
+
+    source._close_driver_windows(_Driver())
+
+    assert switched_handles == ["challenge", "popup", "main"]
+    assert closed_handles == ["challenge", "popup", "main"]
+
+
+def test_cleanup_successful_driver_session_rechecks_profile_processes(monkeypatch, tmp_path) -> None:
+    source = NMPAApprovalSource(Settings())
+    cleanup_calls: list[tuple[Path, int | None]] = []
+    closed_windows: list[str] = []
+    quit_calls: list[str] = []
+    stop_calls: list[str] = []
+
+    class _Service:
+        class process:
+            pid = 8765
+
+        def stop(self) -> None:
+            stop_calls.append("stop")
+
+    class _Driver:
+        browser_pid = 4321
+        service = _Service()
+
+        def quit(self) -> None:
+            quit_calls.append("quit")
+
+    monkeypatch.setattr(source, "_close_driver_windows", lambda driver: closed_windows.append("closed"))
+    monkeypatch.setattr(
+        source,
+        "_cleanup_browser_processes",
+        lambda profile_dir, browser_pid: cleanup_calls.append((profile_dir, browser_pid)),
+    )
+
+    source._cleanup_successful_driver_session(_Driver(), tmp_path / "profile")
+
+    assert closed_windows == ["closed"]
+    assert quit_calls == ["quit"]
+    assert stop_calls == ["stop"]
+    assert cleanup_calls == [
+        (tmp_path / "profile", 4321),
+        (tmp_path / "profile", 8765),
+        (tmp_path / "profile", None),
+    ]
+
+
+def test_list_browser_process_pids_windows_parses_multiple_ids(monkeypatch, tmp_path) -> None:
+    source = NMPAApprovalSource(Settings())
+
+    def _fake_run(*args, **kwargs):
+        return subprocess.CompletedProcess(args[0], 0, stdout=b"[4321,8765]", stderr=b"")
+
+    monkeypatch.setattr("clinical_monitor.sources.nmpa_approval.subprocess.run", _fake_run)
+
+    pids = source._list_browser_process_pids_windows(tmp_path / "profile")
+
+    assert pids == [4321, 8765]
+
+
+def test_cleanup_browser_processes_windows_kills_each_profile_process_tree(monkeypatch, tmp_path) -> None:
+    source = NMPAApprovalSource(Settings())
+    profile_dir = tmp_path / "profile"
+    profile_dir.mkdir()
+    killed_pids: list[int] = []
+
+    monkeypatch.setattr(source, "_list_browser_process_pids_windows", lambda current_profile_dir: [111, 222, 333])
+    monkeypatch.setattr(source, "_taskkill_process_tree_windows", lambda pid: killed_pids.append(pid))
+
+    source._cleanup_browser_processes_windows(profile_dir, 111)
+
+    assert killed_pids == [111, 222, 333]
+
+
 

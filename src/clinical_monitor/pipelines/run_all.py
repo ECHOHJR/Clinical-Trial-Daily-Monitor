@@ -79,16 +79,15 @@ def run_all_sources(
                 )
 
     if nmpa_source_names:
-        primary_source = registry[nmpa_source_names[0]]
-        with primary_source._open_driver() as shared_driver:
-            for source_name in nmpa_source_names:
-                results[source_name] = _run_source(
-                    database,
-                    source_name,
-                    registry[source_name],
-                    raise_on_error=False,
-                    shared_driver=shared_driver,
-                )
+        for source_name in nmpa_source_names:
+            # Run NMPA sources with their own driver lifecycle so each source can
+            # apply its own headless fallback and targeted cleanup safely.
+            results[source_name] = _run_source(
+                database,
+                source_name,
+                registry[source_name],
+                raise_on_error=False,
+            )
 
     report_date = settings.capture_end_date or settings.capture_start_date or date.today()
     export_daily_report(settings, report_date)
