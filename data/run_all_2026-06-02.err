@@ -1,4 +1,0 @@
-usage: run_cli.py [-h]
-                  {init-db,run-all,export-daily,summarize-daily,run-source}
-                  ...
-run_cli.py: error: unrecognized arguments: ;
