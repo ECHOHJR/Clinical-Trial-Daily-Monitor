@@ -46,7 +46,8 @@ Clinical Trial Daily Monitor 是一个 Python 项目，用于跟踪全球及中�
 - `scripts/run_cli.py`：本地运行使用的命令行入口
 - `config/`：示例配置和过滤规则
 - `tests/`：自动化测试
-- `data/`：本地运行产物目录，包括 SQLite 数据、原始抓取、导出结果和翻译缓存
+- `_local/`：默认本地运行产物目录，包括 SQLite 数据、原始抓取、导出结果和翻译缓存
+- `data/`：仓库内保留的示例或历史数据目录，不再作为默认运行输出目录
 
 ## 安装
 
@@ -322,14 +323,14 @@ python scripts/run_cli.py export-daily --date 2026-05-11
 
 ## 输出文件
 
-默认情况下，项目会在 `data/` 目录下写入本地运行文件：
+默认情况下，项目会在 `_local/` 目录下写入本地运行文件。这个目录专门用于保存运行态数据，默认已加入版本控制忽略规则：
 
-- `data/clinical_monitor.db`：SQLite 数据库
-- `data/raw/`：可选的原始抓取内容
-- `data/exports/`：每日 XLSX 导出结果
-- `data/title_translation_cache.json`：标题翻译本地缓存
+- `_local/clinical_monitor.db`：SQLite 数据库
+- `_local/raw/`：可选的原始抓取内容
+- `_local/exports/`：每日 XLSX 导出结果
+- `_local/title_translation_cache.json`：标题翻译本地缓存
 
-这些文件都属于本地运行产物，默认不纳入版本控制。
+这样做是为了把运行态文件和仓库内容彻底分开，避免把数据库、导出文件、缓存或临时诊断输出误提交进 Git。日常使用时，除非你有非常明确的协作需要，一般不应提交 `_local/` 下的文件。
 
 ## 过滤与导出行为
 

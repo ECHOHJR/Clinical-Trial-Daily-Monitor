@@ -24,9 +24,17 @@ Thumbs.db
 .DS_Store
 *.log
 playwright/.cache/
+_local/
 data/raw/
 data/exports/
 data/title_translation_cache.json
+data/*.err
+data/*.out
+data/*.exit
+data/terminal_probe.txt
+data/nmpa_run_*.txt
+data/china_benchmark.*
+data/run_all_*.json
 build/
 dist/
 *.egg-info/
