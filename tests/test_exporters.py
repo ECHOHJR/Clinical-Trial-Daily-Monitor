@@ -510,6 +510,56 @@ def test_build_export_payload_adds_title_translation_for_english_registry_titles
     assert payload["title_zh_cn"] == "转移性乳腺癌III期研究"
 
 
+def test_export_daily_report_translates_duplicate_titles_once(tmp_path, monkeypatch) -> None:
+    db_path = tmp_path / "clinical_monitor.db"
+    export_dir = tmp_path / "exports"
+    settings = Settings(
+        db_path=db_path,
+        export_dir=export_dir,
+        export_oncology_only=False,
+        export_pharma_sponsor_only=False,
+    )
+    calls: list[str] = []
+
+    def _fake_translate(record: NormalizedRecord) -> str | None:
+        calls.append(record.title)
+        return f"CN:{record.title}"
+
+    monkeypatch.setattr(
+        "clinical_monitor.exporters.csv_exporter.translate_registry_title",
+        _fake_translate,
+    )
+    database = Database(db_path)
+    database.initialize()
+    database.upsert_records(
+        [
+            NormalizedRecord(
+                source="clinicaltrials_gov",
+                source_record_id="NCT00001001",
+                registry_number="NCT00001001",
+                title="Duplicate English title",
+                sponsor="Sponsor A",
+                first_published_date=date(2026, 5, 12),
+            ),
+            NormalizedRecord(
+                source="eu_ctis",
+                source_record_id="EU-duplicate-1",
+                registry_number="EU-duplicate-1",
+                title="Duplicate English title",
+                sponsor="Sponsor B",
+                first_published_date=date(2026, 5, 12),
+            ),
+        ]
+    )
+
+    report = export_daily_report(settings, date(2026, 5, 12), include_csv=True)
+
+    assert calls == ["Duplicate English title"]
+    assert report.translation_seconds >= 0
+    csv_text = report.csv_path.read_text(encoding="utf-8")
+    assert csv_text.count("CN:Duplicate English title") == 2
+
+
 def test_translate_registry_title_returns_none_when_translation_disabled(monkeypatch) -> None:
     from clinical_monitor.exporters import title_translation
 

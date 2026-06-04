@@ -66,6 +66,8 @@ def export_records_to_xlsx(
     records: Iterable[NormalizedRecord],
     target_path: Path,
     report_date: str,
+    *,
+    title_translations: dict[str, str | None] | None = None,
 ) -> None:
     record_list = list(records)
     target_path.parent.mkdir(parents=True, exist_ok=True)
@@ -86,7 +88,7 @@ def export_records_to_xlsx(
     records_sheet = workbook.create_sheet("records")
     records_sheet.append(EXPORT_FIELDNAMES)
     for record in record_list:
-        payload = _build_export_payload(record)
+        payload = _build_export_payload(record, title_translations=title_translations)
         records_sheet.append([payload.get(field) for field in EXPORT_FIELDNAMES])
 
     _apply_source_row_fills(records_sheet)

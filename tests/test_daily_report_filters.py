@@ -75,6 +75,16 @@ def test_default_sponsor_exclusion_keeps_pharma_company_sponsor() -> None:
         exclude_pattern,
         include_pattern,
     )
+    assert _passes_sponsor_exclusion_filter(
+        _build_record("赛诺菲（中国）投资有限公司"),
+        exclude_pattern,
+        include_pattern,
+    )
+    assert _passes_sponsor_exclusion_filter(
+        _build_record("赛诺菲中国投资公司"),
+        exclude_pattern,
+        include_pattern,
+    )
 
 
 def test_default_sponsor_exclusion_filters_non_pharma_company_and_public_institution_sponsors() -> None:

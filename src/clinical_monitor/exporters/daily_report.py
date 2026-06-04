@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 import re
+from time import perf_counter
 import unicodedata
 
 from clinical_monitor.config import Settings
@@ -12,7 +13,7 @@ from clinical_monitor.models import NormalizedRecord
 from clinical_monitor.sources.base import ALL_SOURCE_NAMES
 from clinical_monitor.storage import Database
 
-from .csv_exporter import export_records_to_csv
+from .csv_exporter import build_title_translation_map, export_records_to_csv
 from .xlsx_exporter import export_records_to_xlsx
 
 
@@ -43,6 +44,7 @@ class DailyReportPaths:
     csv_path: Path | None
     xlsx_path: Path
     record_count: int
+    translation_seconds: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -74,18 +76,28 @@ def export_daily_report(
         settings,
     )
 
+    translation_started_at = perf_counter()
+    title_translations = build_title_translation_map(records)
+    translation_seconds = round(perf_counter() - translation_started_at, 3)
+
     csv_path = settings.export_dir / f"daily_records_{target_date.isoformat()}.csv"
     xlsx_path = settings.export_dir / f"daily_records_{target_date.isoformat()}.xlsx"
 
     if include_csv:
-        export_records_to_csv(records, csv_path)
-    export_records_to_xlsx(records, xlsx_path, target_date.isoformat())
+        export_records_to_csv(records, csv_path, title_translations=title_translations)
+    export_records_to_xlsx(
+        records,
+        xlsx_path,
+        target_date.isoformat(),
+        title_translations=title_translations,
+    )
 
     return DailyReportPaths(
         report_date=target_date,
         csv_path=csv_path if include_csv else None,
         xlsx_path=xlsx_path,
         record_count=len(records),
+        translation_seconds=translation_seconds,
     )
 
 

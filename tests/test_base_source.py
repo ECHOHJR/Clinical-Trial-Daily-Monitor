@@ -56,6 +56,7 @@ def test_load_settings_reads_source_specific_delay_overrides(monkeypatch) -> Non
     monkeypatch.setenv("CLINICAL_MONITOR_REQUEST_DELAY", "0.4")
     monkeypatch.setenv("CLINICAL_MONITOR_CDE_REQUEST_DELAY", "0.9")
     monkeypatch.setenv("CLINICAL_MONITOR_CHINA_DRUG_TRIALS_PAGE_WAIT_MS", "2500")
+    monkeypatch.setenv("CLINICAL_MONITOR_NMPA_MAX_WORKERS", "3")
     monkeypatch.setenv("CLINICAL_MONITOR_EXPORT_TRANSLATE_TITLES", "true")
 
     settings = load_settings()
@@ -64,7 +65,16 @@ def test_load_settings_reads_source_specific_delay_overrides(monkeypatch) -> Non
     assert settings.source_request_delays["cde"] == 0.9
     assert settings.source_request_delays["eu_ctis"] == 0.2
     assert settings.china_drug_trials_page_wait_ms == 2500
+    assert settings.nmpa_max_workers == 3
     assert settings.export_translate_titles is True
+
+
+def test_load_settings_falls_back_to_default_nmpa_workers_on_invalid_value(monkeypatch) -> None:
+    monkeypatch.setenv("CLINICAL_MONITOR_NMPA_MAX_WORKERS", "0")
+
+    settings = load_settings()
+
+    assert settings.nmpa_max_workers == 1
 
 
 def test_load_settings_anchors_default_paths_to_project_root(monkeypatch) -> None:
