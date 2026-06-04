@@ -40,6 +40,7 @@ set "VENV_PYTHON=.venv\Scripts\python.exe"
 set "RUN_ALL_JSON=%TEMP%\ctdm_run_all_%RANDOM%%RANDOM%.json"
 set "EXPORT_JSON=%TEMP%\ctdm_export_%RANDOM%%RANDOM%.json"
 set "SUMMARY_JSON=%TEMP%\ctdm_summary_%RANDOM%%RANDOM%.json"
+if not defined CLINICAL_MONITOR_NMPA_MAX_WORKERS set "CLINICAL_MONITOR_NMPA_MAX_WORKERS=1"
 
 echo.
 echo [1/3] Initializing database...

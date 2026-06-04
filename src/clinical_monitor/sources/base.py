@@ -104,6 +104,9 @@ class BaseSource(ABC):
     def get_request_delay(self) -> float:
         return self.settings.source_request_delays.get(self.source_name, self.settings.request_delay)
 
+    def get_fetch_metrics(self) -> dict[str, float | int]:
+        return {}
+
     @contextmanager
     def adaptive_throttle(self) -> Iterator[None]:
         """Throttle that can be reduced when sources are fast.

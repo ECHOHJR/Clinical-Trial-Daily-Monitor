@@ -64,18 +64,18 @@
 
 修改内容：
 
-- NMPA 两个源不再共享同一个 driver。
-- 改为每个源各自独立创建、使用和销毁自己的 driver。
+- 当前 run-all 保留 NMPA 独立调度通道，并在 `nmpa_max_workers <= 1` 时复用同一个 shared driver 会话。
+- China、NMPA、其他源当前拆分为三路调度，减少最重浏览器源与其他源之间的资源争抢。
 
 修改原因：
 
-- 共享 driver 会绕开 source 内部部分启动失败处理、清理逻辑和生命周期控制。
+- 目标是在保留 NMPA 当前稳定性的前提下，把 China 和 NMPA 从普通源中拆开，减少浏览器启动和页面预热阶段的资源争抢。
 
 优势：
 
-- 每个 NMPA 源对自己的浏览器实例负责。
-- 清理行为和异常处理更一致。
-- 更不容易出现一个源影响另一个源的情况。
+- NMPA 相关源仍然维持独立通道，不会和普通 HTTP 源混在同一组调度里。
+- China 单独拆组后，实测 run-all 总耗时和 China/CDE 单源耗时均有明显下降。
+- 在当前 `nmpa_max_workers = 1` 的默认配置下，仍可避免额外拉起多套 NMPA 浏览器实例。
 
 #### 3. CLI 输出收敛
 
@@ -88,6 +88,7 @@
 
 - CLI logging 改为更简洁的消息输出格式。
 - 对已知的 selenium cleanup 噪声告警做窄范围静默处理，例如 WinError 10054。
+- `run-all` 的 JSON 输出进一步收紧：默认省略成功源里的 `failed_count=0`、`error=null`、空 `fetch_metrics`，且没有失败时不再输出空的 `failed_sources`。
 
 修改原因：
 
@@ -97,6 +98,7 @@
 
 - 终端输出更容易读。
 - 减少把清理阶段噪声误判为真正故障的概率。
+- 日常 run-all 的结果更短，保留关键耗时和失败信息，但减少重复字段噪声。
 
 #### 4. 文档与示例配置同步
 
@@ -146,36 +148,133 @@
 - 必留方向：浏览器清理、驱动版本兼容、run-all 生命周期一致性、可读日志、配套测试。
 - 可继续讨论方向：是否还需要进一步收缩 NMPA 启动参数，尤其是与窗口隔离相关的附加参数。
 
+### 2026-06-03 补充：性能优化与对照排查
+
+说明：以下内容主要来自今日未提交工作树中的优化实验与对照测试，用于保留排查结论；不代表当前这个已提交版本已经全部包含这些改动。
+
+#### 6. China Drug Trials 性能优化（实验已验证有效）
+
+涉及文件：
+
+- src/clinical_monitor/sources/china_drug_trials.py
+- src/clinical_monitor/config/settings.py
+- src/clinical_monitor/pipelines/run_all.py
+- tests/test_china_drug_trials.py
+
+修改内容：
+
+- 为 run-all 和 China Drug Trials 增加更细的阶段耗时统计，便于区分打开页面、列表请求、详情请求、映射解析、节流等待等成本。
+- 将 China 详情页抓取从逐条请求改为批量并发抓取，并逐步放大批量，减少 page.evaluate 往返次数。
+- 在详情 HTML 中优先抽取“首次公示信息日期”，对明显落在窗口外的旧记录直接跳过，避免做完整 HTML 解析。
+- 评估过进一步下调 China 默认 request delay，但出于稳定性考虑未作为最终保留建议。
+
+修改原因：
+
+- 实测发现 China 是全链路中最主要的耗时来源，且主要成本集中在详情请求和无效旧记录解析上。
+
+优势：
+
+- China 单源耗时从早期 50 秒以上显著降到约 30 多秒区间。
+- `detail_batches` 明显下降，`detail_request_seconds` 和 `map_record_seconds` 也都出现实测下降。
+- 优化主要集中在减少无效工作和减少请求往返，不改变最终输出语义。
+
+待观察：
+
+- China 仍然是当前最慢的源，后续若继续优化，应优先关注详情请求链路，而不是再做高风险的节流压缩。
+
+#### 7. run-all 调度实验
+
+涉及文件：
+
+- src/clinical_monitor/pipelines/run_all.py
+- tests/test_run_all.py
+
+修改内容：
+
+- 试验过将 run-all 从“两组并行（NMPA / 非 NMPA）”改成“三组并行（China / NMPA / 其他源）”。
+- 经过对照后，当前保留为“三组并行（China / NMPA / 其他源）”。
+
+修改原因：
+
+- 目的是验证 China 作为最重浏览器源时，单独拆组能否减少资源争抢、缩短整次墙钟时间。
+
+优势：
+
+- 这是一个低风险调度实验，不改抓取语义，回退成本低。
+- 在当前用户机器上的对照结果中，run-all 总耗时从约 45.6 秒降到约 36.9 秒，China 单源从约 45.0 秒降到约 36.5 秒。
+- CDE 也同步从约 8.9 秒降到约 5.8 秒，说明 China 被单独隔离后，不只是总墙钟时间下降，其他非 China 浏览器/HTTP 源的争抢也有所缓解。
+- 实测看，China 改善最明显的不是详情请求批次数，而是浏览器启动与页面预热阶段；`open_page_seconds` 和 `page_ready_wait_seconds` 都明显下降，说明三路拆分减少了资源争抢。
+
+待观察：
+
+- 当前已保留为三组并行，后续仍需继续观察不同机器上 China 和 CDE 的收益是否稳定，以及是否会引入新的调度抖动。
+
+#### 8. NMPA 启动问题排查结论
+
+涉及文件：
+
+- src/clinical_monitor/sources/nmpa_approval.py
+- tests/test_nmpa_approval.py
+
+修改内容：
+
+- 为 NMPA 启动阶段增加更明确的重试日志，并将 `WinError 10054` / `urlopen error` 这一类网络型启动错误纳入真正的可重试分支。
+- 明确试验过 `use_subprocess=False` 与 `patcher_force_close=False` 这两个 uc 启动参数，并结合并发模式调整做过对照，用于判断是不是今日优化导致启动失败。
+- 针对 Windows 上 `chrome.exe --version` 可能只会唤起现有浏览器会话、无法稳定返回版本号的问题，改为优先读取浏览器可执行文件自身的版本元数据，再回退到命令行探测。
+- `undetected-chromedriver` 失败后的普通 Selenium Chrome fallback 曾做过实验，但当前保留方案中已删除，避免引入第二套启动路径和额外失败模式。
+
+修改原因：
+
+- 今天多次出现 NMPA 启动阶段失败，错误集中为 `urlopen error [WinError 10054]`，随后普通 Selenium fallback 又因为拿不到本地/在线 Chrome driver 而失败。
+
+优势：
+
+- 日志现在可以清楚区分：是浏览器版本切换重试、启动后不可达重试，还是网络型启动错误重试。
+- 已确认程序行为层面的重试真实生效，不再是“日志说在重试，实际上立即失败”。
+- 在当前用户机器上，NMPA 第一次启动前就能拿到正确的 Chrome 主版本，避免先因版本不匹配拉起一次空白 Chrome 再重试。
+- 实测现象上，之前会先出现空白 Chrome 页面；修正版本预检测后，已变为第一次启动就直接进入 NMPA 搜索页。
+
+关键结论：
+
+- 通过切回更早的已提交版本做对照，已确认旧版本同样会在 NMPA 启动阶段报 `WinError 10054`。
+- 因此，当前 NMPA 启动失败不能归因于今天这轮性能优化代码；更像是当前机器/网络环境下的启动链路问题。
+- 共享启动、China 单独分组、以及今天回退/试验过的 uc 启动参数（包括 `use_subprocess=False`、`patcher_force_close=False`）都不是根因，只会影响现象如何暴露。
+- 当前机器上“空白 Chrome 先弹一次、随后才进入搜索页”的主要原因，并不是 NMPA 站点本身，而是第一次启动前没有稳定拿到本机 Chrome 主版本；改为读取 Windows 可执行文件版本元数据后，这个现象已消失。
+
+待观察：
+
+- 当前更值得继续观察的是：NMPA 启动在不同机器上是否仍能保持第一次直接成功；普通 Selenium fallback 暂不作为保留路径继续投入。
+
 ---
 
 后续可按下面格式继续追加：
 
 ## YYYY-MM-DD
 
-### 修改概览
+### 模板：修改概览
 
-- 
+-
 
-### 具体修改
+### 模板：具体修改
 
 #### 1. 标题
 
 涉及文件：
 
-- 
+-
 
 修改内容：
 
-- 
+-
 
 修改原因：
 
-- 
+-
 
 优势：
 
-- 
+-
 
 待观察：
 
-- 
+-

@@ -13,6 +13,7 @@ from contextlib import contextmanager
 from datetime import date
 from pathlib import Path
 from threading import Lock
+from time import perf_counter
 from typing import Iterable
 from urllib.error import URLError
 from urllib.parse import urljoin, urlparse
@@ -50,36 +51,104 @@ logger = logging.getLogger(__name__)
 class NMPAApprovalSource(BaseSource):
     source_name = "nmpa_approval"
 
+    def __init__(self, settings) -> None:
+        super().__init__(settings)
+        self._reset_fetch_metrics()
+
     def fetch_records(self) -> Iterable[NormalizedRecord]:
+        self._reset_fetch_metrics()
         with self._open_driver() as driver:
             yield from self._iter_records(driver)
 
     def fetch_with_driver(self, driver) -> tuple[list[NormalizedRecord], list]:
+        self._reset_fetch_metrics()
         records = list(self._iter_records(driver))
         payloads = [self._build_payload(record) for record in records]
         return records, payloads
 
+    def get_fetch_metrics(self) -> dict[str, float | int]:
+        self._ensure_fetch_metrics()
+        return {
+            key: round(value, 3) if isinstance(value, float) else value
+            for key, value in self._fetch_metrics.items()
+        }
+
     def _iter_records(self, driver) -> Iterable[NormalizedRecord]:
         start_date, end_date = self.resolve_date_window(DEFAULT_LOOKBACK_DAYS)
-        list_html = self._load_page_html(driver, LIST_URL)
-        for item in self._parse_list_items(list_html):
+        list_html = self._measure_fetch_stage("list_page_seconds", self._load_page_html, driver, LIST_URL)
+        items = self._measure_fetch_stage("list_parse_seconds", self._parse_list_items, list_html)
+        self._increment_fetch_metric("list_items", len(items))
+        for item in items:
             published_date = item["published_date"]
             if self.is_after_window(published_date, end_date):
+                self._increment_fetch_metric("after_window_skips")
                 continue
             if self.is_before_window(published_date, start_date):
+                self._increment_fetch_metric("before_window_skips")
                 continue
 
             detail_url = str(item["detail_url"])
-            detail_html = self._load_page_html(driver, detail_url)
-            detail = self._parse_detail_html(detail_html)
+            self._increment_fetch_metric("detail_pages")
+            detail_html = self._measure_fetch_stage("detail_page_seconds", self._load_page_html, driver, detail_url)
+            detail = self._measure_fetch_stage("detail_parse_seconds", self._parse_detail_html, detail_html)
             entries = detail.get("entries") if isinstance(detail.get("entries"), list) else []
             if entries:
+                self._increment_fetch_metric("detail_entries", len(entries))
                 for entry in entries:
                     if isinstance(entry, dict):
-                        yield self._map_entry(item, detail, entry, detail_html)
+                        record = self._measure_fetch_stage("map_record_seconds", self._map_entry, item, detail, entry, detail_html)
+                        self._increment_fetch_metric("yielded_records")
+                        yield record
             else:
-                yield self._map_item(item, detail, detail_html)
-            self.throttle()
+                record = self._measure_fetch_stage("map_record_seconds", self._map_item, item, detail, detail_html)
+                self._increment_fetch_metric("yielded_records")
+                yield record
+            self._throttle_and_track()
+
+    def _reset_fetch_metrics(self) -> None:
+        self._fetch_metrics: dict[str, float | int] = {
+            "open_driver_seconds": 0.0,
+            "driver_create_seconds": 0.0,
+            "driver_retry_wait_seconds": 0.0,
+            "cleanup_seconds": 0.0,
+            "list_page_seconds": 0.0,
+            "list_parse_seconds": 0.0,
+            "detail_page_seconds": 0.0,
+            "detail_parse_seconds": 0.0,
+            "map_record_seconds": 0.0,
+            "page_ready_wait_seconds": 0.0,
+            "throttle_seconds": 0.0,
+            "list_items": 0,
+            "detail_pages": 0,
+            "detail_entries": 0,
+            "yielded_records": 0,
+            "after_window_skips": 0,
+            "before_window_skips": 0,
+        }
+
+    def _ensure_fetch_metrics(self) -> None:
+        if not hasattr(self, "_fetch_metrics"):
+            self._reset_fetch_metrics()
+
+    def _measure_fetch_stage(self, metric_name: str, func, *args, **kwargs):
+        started_at = perf_counter()
+        try:
+            return func(*args, **kwargs)
+        finally:
+            self._add_fetch_seconds(metric_name, perf_counter() - started_at)
+
+    def _add_fetch_seconds(self, metric_name: str, duration: float) -> None:
+        self._ensure_fetch_metrics()
+        self._fetch_metrics[metric_name] = float(self._fetch_metrics.get(metric_name, 0.0)) + duration
+
+    def _increment_fetch_metric(self, metric_name: str, amount: int = 1) -> None:
+        self._ensure_fetch_metrics()
+        self._fetch_metrics[metric_name] = int(self._fetch_metrics.get(metric_name, 0)) + amount
+
+    def _throttle_and_track(self) -> None:
+        started_at = perf_counter()
+        self.throttle()
+        self._add_fetch_seconds("throttle_seconds", perf_counter() - started_at)
 
     @contextmanager
     def _open_driver(self):
@@ -95,6 +164,7 @@ class NMPAApprovalSource(BaseSource):
         browser_executable_path = self._resolve_browser_executable_path()
         version_main = self._resolve_browser_major_version(browser_executable_path)
         profile_dir = Path(tempfile.mkdtemp(prefix="clinical-monitor-nmpa-"))
+        started_at = perf_counter()
 
         with _NMPA_DRIVER_CREATE_LOCK:
             try:
@@ -118,11 +188,17 @@ class NMPAApprovalSource(BaseSource):
                         ("failed driver init temp profile", lambda: shutil.rmtree(profile_dir, ignore_errors=True)),
                     ],
                 )
+                self._add_fetch_seconds("open_driver_seconds", perf_counter() - started_at)
                 raise
+        self._add_fetch_seconds("open_driver_seconds", perf_counter() - started_at)
         try:
             yield driver
         finally:
-            self._cleanup_successful_driver_session(driver, profile_dir)
+            cleanup_started_at = perf_counter()
+            try:
+                self._cleanup_successful_driver_session(driver, profile_dir)
+            finally:
+                self._add_fetch_seconds("cleanup_seconds", perf_counter() - cleanup_started_at)
 
     def _cleanup_successful_driver_session(self, driver, profile_dir: Path) -> None:
         browser_pid = getattr(driver, "browser_pid", None)
@@ -158,17 +234,29 @@ class NMPAApprovalSource(BaseSource):
             except Exception:
                 continue
 
-    def _build_driver_options(self, uc, profile_dir: Path):
-        options = uc.ChromeOptions()
-        options.add_argument("--lang=zh-CN")
-        options.add_argument("--window-size=1440,900")
-        options.add_argument("--disable-blink-features=AutomationControlled")
-        options.add_argument(f"--user-data-dir={profile_dir}")
-        options.add_argument("--no-first-run")
-        options.add_argument("--no-default-browser-check")
-        options.add_argument("--disable-default-apps")
+    def _build_driver_options(self, chrome_options_factory, profile_dir: Path, browser_executable_path: Path | None = None):
+        options = chrome_options_factory()
+        for argument in (
+            "--lang=zh-CN",
+            "--window-size=1440,900",
+            "--disable-blink-features=AutomationControlled",
+            f"--user-data-dir={profile_dir}",
+            "--no-first-run",
+            "--no-default-browser-check",
+            "--disable-default-apps",
+            "--disable-background-networking",
+            "--disable-component-update",
+            "--disable-extensions",
+            "--disable-features=OptimizationHints,MediaRouter,Translate,ChromeWhatsNewUI",
+            "--disable-sync",
+            "--metrics-recording-only",
+            "--password-store=basic",
+        ):
+            options.add_argument(argument)
         if self.settings.nmpa_headless:
             options.add_argument("--headless=new")
+        if browser_executable_path is not None and hasattr(options, "binary_location"):
+            options.binary_location = str(browser_executable_path)
         return options
 
     def _create_driver(
@@ -178,7 +266,7 @@ class NMPAApprovalSource(BaseSource):
         version_main: int | None,
         profile_dir: Path,
     ):
-        options = self._build_driver_options(uc, profile_dir)
+        options = self._build_driver_options(uc.ChromeOptions, profile_dir, browser_executable_path)
         return uc.Chrome(
             options=options,
             headless=self.settings.nmpa_headless,
@@ -201,12 +289,29 @@ class NMPAApprovalSource(BaseSource):
 
         for attempt in range(1, MAX_DRIVER_CREATE_ATTEMPTS + 1):
             try:
-                return self._create_driver(
-                    uc,
-                    browser_executable_path,
-                    requested_version,
-                    profile_dir,
+                logger.warning(
+                    "%s：浏览器启动尝试 %d/%d 开始。",
+                    self._display_name(),
+                    attempt,
+                    MAX_DRIVER_CREATE_ATTEMPTS,
                 )
+                started_at = perf_counter()
+                try:
+                    driver = self._create_driver(
+                        uc,
+                        browser_executable_path,
+                        requested_version,
+                        profile_dir,
+                    )
+                finally:
+                    self._add_fetch_seconds("driver_create_seconds", perf_counter() - started_at)
+                logger.warning(
+                    "%s：浏览器启动尝试 %d/%d 成功。",
+                    self._display_name(),
+                    attempt,
+                    MAX_DRIVER_CREATE_ATTEMPTS,
+                )
+                return driver
             except session_not_created_exception as exc:
                 self._cleanup_failed_driver_attempt(profile_dir, attempt, exc)
                 fallback_version = self._resolve_fallback_browser_major_version(
@@ -214,25 +319,53 @@ class NMPAApprovalSource(BaseSource):
                     browser_executable_path,
                     requested_version,
                 )
-                if fallback_version is None:
+                if fallback_version is None and not self._is_retryable_startup_session_error(exc):
                     raise
-                requested_version = fallback_version
+                if fallback_version is not None:
+                    logger.warning(
+                        "%s：浏览器启动尝试 %d/%d 失败，将切换浏览器主版本后重试。%s",
+                        self._display_name(),
+                        attempt,
+                        MAX_DRIVER_CREATE_ATTEMPTS,
+                        self._describe_driver_init_error(exc),
+                    )
+                    requested_version = fallback_version
+                else:
+                    logger.warning(
+                        "%s：浏览器启动尝试 %d/%d 失败，启动后暂时不可达，正在重试。%s",
+                        self._display_name(),
+                        attempt,
+                        MAX_DRIVER_CREATE_ATTEMPTS,
+                        self._describe_driver_init_error(exc),
+                    )
                 last_error = exc
             except OSError as exc:
                 logger.warning(
-                    "%s：浏览器启动时遇到网络或系统问题，正在重试。%s",
+                    "%s：浏览器启动尝试 %d/%d 失败，启动时遇到网络或系统问题，正在重试。%s",
                     self._display_name(),
+                    attempt,
+                    MAX_DRIVER_CREATE_ATTEMPTS,
                     self._describe_driver_init_error(exc),
                 )
                 self._cleanup_failed_driver_attempt(profile_dir, attempt, exc)
-                if not self._is_retryable_driver_exists_error(exc):
+                if not self._is_retryable_driver_startup_os_error(exc):
                     raise
                 last_error = exc
-                self._clear_driver_conflict_artifacts(exc)
+                if self._is_retryable_driver_exists_error(exc):
+                    self._clear_driver_conflict_artifacts(exc)
 
             if attempt >= MAX_DRIVER_CREATE_ATTEMPTS:
                 break
+            logger.warning(
+                "%s：浏览器启动尝试 %d/%d 结束，%.1f 秒后进入下一次重试。",
+                self._display_name(),
+                attempt,
+                MAX_DRIVER_CREATE_ATTEMPTS,
+                float(attempt),
+            )
+            retry_started_at = perf_counter()
             time.sleep(float(attempt))
+            self._add_fetch_seconds("driver_retry_wait_seconds", perf_counter() - retry_started_at)
 
         assert last_error is not None
         raise last_error
@@ -251,6 +384,13 @@ class NMPAApprovalSource(BaseSource):
     def _cleanup_failed_driver_attempt(self, profile_dir: Path, attempt: int, exc: Exception) -> None:
         self._cleanup_browser_processes(profile_dir, None)
 
+    def _is_retryable_startup_session_error(self, exc: Exception) -> bool:
+        message = str(exc).lower()
+        return "cannot connect to chrome" in message or "chrome not reachable" in message
+
+    def _is_retryable_driver_startup_os_error(self, exc: OSError) -> bool:
+        return self._is_retryable_driver_exists_error(exc) or self._is_retryable_driver_network_error(exc)
+
     def _is_retryable_driver_exists_error(self, exc: OSError) -> bool:
         if isinstance(exc, FileExistsError):
             return True
@@ -261,6 +401,16 @@ class NMPAApprovalSource(BaseSource):
         return "undetected_chromedriver.exe" in str(exc) and (
             "WinError 183" in str(exc) or "当文件已存在时" in str(exc)
         )
+
+    def _is_retryable_driver_network_error(self, exc: OSError) -> bool:
+        if isinstance(exc, URLError):
+            return True
+        winerror = getattr(exc, "winerror", None)
+        if winerror in {10054, 10060}:
+            return True
+        message = str(exc)
+        lowered_message = message.lower()
+        return "urlopen error" in lowered_message or "winerror 10054" in message or "winerror 10060" in message
 
     def _clear_driver_conflict_artifacts(self, exc: OSError) -> None:
         source_path = getattr(exc, "filename", None)
@@ -386,15 +536,19 @@ class NMPAApprovalSource(BaseSource):
         if timeout_seconds == 0:
             return
 
+        started_at = perf_counter()
         deadline = time.monotonic() + timeout_seconds
-        while time.monotonic() < deadline:
-            try:
-                ready_state = driver.execute_script("return document.readyState")
-            except Exception:
-                break
-            if ready_state == "complete":
-                return
-            time.sleep(min(0.1, max(deadline - time.monotonic(), 0)))
+        try:
+            while time.monotonic() < deadline:
+                try:
+                    ready_state = driver.execute_script("return document.readyState")
+                except Exception:
+                    break
+                if ready_state == "complete":
+                    return
+                time.sleep(min(0.1, max(deadline - time.monotonic(), 0)))
+        finally:
+            self._add_fetch_seconds("page_ready_wait_seconds", perf_counter() - started_at)
 
     def _looks_like_block_page(self, html: str) -> bool:
         normalized = html.strip().lower()
@@ -467,6 +621,10 @@ class NMPAApprovalSource(BaseSource):
         return self._resolve_browser_major_version_from_binary(executable_path)
 
     def _resolve_browser_major_version_from_binary(self, executable_path: Path) -> int | None:
+        if platform.system() == "Windows":
+            metadata_version = self._resolve_browser_major_version_from_windows_metadata(executable_path)
+            if metadata_version is not None:
+                return metadata_version
 
         try:
             completed = subprocess.run(
@@ -483,6 +641,61 @@ class NMPAApprovalSource(BaseSource):
         if match is None:
             return None
         return int(match.group(1))
+
+    def _resolve_browser_major_version_from_windows_metadata(self, executable_path: Path) -> int | None:
+        try:
+            import ctypes
+            from ctypes import wintypes
+        except ImportError:
+            return None
+
+        class VS_FIXEDFILEINFO(ctypes.Structure):
+            _fields_ = [
+                ("dwSignature", wintypes.DWORD),
+                ("dwStrucVersion", wintypes.DWORD),
+                ("dwFileVersionMS", wintypes.DWORD),
+                ("dwFileVersionLS", wintypes.DWORD),
+                ("dwProductVersionMS", wintypes.DWORD),
+                ("dwProductVersionLS", wintypes.DWORD),
+                ("dwFileFlagsMask", wintypes.DWORD),
+                ("dwFileFlags", wintypes.DWORD),
+                ("dwFileOS", wintypes.DWORD),
+                ("dwFileType", wintypes.DWORD),
+                ("dwFileSubtype", wintypes.DWORD),
+                ("dwFileDateMS", wintypes.DWORD),
+                ("dwFileDateLS", wintypes.DWORD),
+            ]
+
+        version_dll = getattr(ctypes, "windll", None)
+        if version_dll is None or not hasattr(version_dll, "version"):
+            return None
+
+        info_size = version_dll.version.GetFileVersionInfoSizeW(str(executable_path), None)
+        if info_size <= 0:
+            return None
+
+        buffer = ctypes.create_string_buffer(info_size)
+        if not version_dll.version.GetFileVersionInfoW(str(executable_path), 0, info_size, buffer):
+            return None
+
+        value_ptr = ctypes.c_void_p()
+        value_len = wintypes.UINT()
+        if not version_dll.version.VerQueryValueW(
+            buffer,
+            "\\",
+            ctypes.byref(value_ptr),
+            ctypes.byref(value_len),
+        ):
+            return None
+
+        if value_len.value < ctypes.sizeof(VS_FIXEDFILEINFO):
+            return None
+
+        fixed_info = ctypes.cast(value_ptr, ctypes.POINTER(VS_FIXEDFILEINFO)).contents
+        major_version = fixed_info.dwFileVersionMS >> 16
+        if major_version <= 0:
+            return None
+        return int(major_version)
 
     def _browser_executable_candidates(self) -> tuple[Path, ...]:
         system = platform.system()

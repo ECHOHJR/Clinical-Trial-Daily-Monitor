@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import platform
+from contextlib import suppress
 from typing import Optional
 from dataclasses import dataclass, field
 from datetime import date
@@ -108,17 +109,17 @@ class Settings:
     raw_dir: Path = _PROJECT_ROOT / "data" / "raw"
     translation_cache_path: Path = _PROJECT_ROOT / "data" / "title_translation_cache.json"
     request_timeout: int = 30
-    request_delay: float = 0.3
+    request_delay: float = 0.2
     source_request_delays: dict[str, float] = field(
         default_factory=lambda: {
             "clinicaltrials_gov": 0.1,
             "eu_ctis": 0.2,
             "fda": 0.1,
-            "china_drug_trials": 0.3,
-            "chictr": 0.2,
-            "cde": 0.4,
-            "nmpa_approval": 0.3,
-            "nmpa_innovation_drug": 0.3,
+            "china_drug_trials": 0.1,
+            "chictr": 0.15,
+            "cde": 0.25,
+            "nmpa_approval": 0.2,
+            "nmpa_innovation_drug": 0.2,
         }
     )
     use_playwright: bool = False
@@ -129,9 +130,10 @@ class Settings:
     nmpa_browser_executable_path: Path | None = None
     nmpa_browser_version_main: Optional[int] = None
     nmpa_headless: bool = False
-    cde_page_wait_ms: int = 3000
-    china_drug_trials_page_wait_ms: int = 1500
-    nmpa_page_wait_seconds: float = 2.0
+    cde_page_wait_ms: int = 1800
+    china_drug_trials_page_wait_ms: int = 1000
+    nmpa_page_wait_seconds: float = 1.2
+    nmpa_max_workers: int = 1
     nmpa_acceptance_filter: str | None = r"^.X[HS]"
     export_translate_titles: bool = True
     export_oncology_only: bool = True
@@ -172,6 +174,17 @@ def _get_optional_float(name: str) -> float | None:
     return float(value)
 
 
+def _get_positive_int(name: str, default: int) -> int:
+    value = _get_optional_str(name)
+    if value is None:
+        return default
+    with suppress(ValueError):
+        parsed = int(value)
+        if parsed > 0:
+            return parsed
+    return default
+
+
 def _load_source_request_delays(default_delay: float) -> dict[str, float]:
     env_names = {
         "clinicaltrials_gov": "CLINICAL_MONITOR_CLINICALTRIALS_GOV_REQUEST_DELAY",
@@ -187,11 +200,11 @@ def _load_source_request_delays(default_delay: float) -> dict[str, float]:
         "clinicaltrials_gov": 0.1,
         "eu_ctis": 0.2,
         "fda": 0.1,
-        "china_drug_trials": 0.3,
-        "chictr": 0.2,
-        "cde": 0.4,
-        "nmpa_approval": 0.3,
-        "nmpa_innovation_drug": 0.3,
+        "china_drug_trials": 0.1,
+        "chictr": 0.15,
+        "cde": 0.25,
+        "nmpa_approval": 0.2,
+        "nmpa_innovation_drug": 0.2,
     }
 
     return {
@@ -201,7 +214,7 @@ def _load_source_request_delays(default_delay: float) -> dict[str, float]:
 
 
 def load_settings() -> Settings:
-    request_delay = float(os.getenv("CLINICAL_MONITOR_REQUEST_DELAY", "0.3"))
+    request_delay = float(os.getenv("CLINICAL_MONITOR_REQUEST_DELAY", "0.2"))
     return Settings(
         environment=os.getenv("CLINICAL_MONITOR_ENV", "development"),
         db_path=Path(os.getenv("CLINICAL_MONITOR_DB_PATH", str(_PROJECT_ROOT / "data" / "clinical_monitor.db"))),
@@ -225,11 +238,12 @@ def load_settings() -> Settings:
         nmpa_browser_executable_path=_resolve_nmpa_browser_executable_path(),
         nmpa_browser_version_main=_get_optional_int("CLINICAL_MONITOR_NMPA_BROWSER_VERSION_MAIN"),
         nmpa_headless=_get_bool("CLINICAL_MONITOR_NMPA_HEADLESS", False),
-        cde_page_wait_ms=int(os.getenv("CLINICAL_MONITOR_CDE_PAGE_WAIT_MS", "3000")),
+        cde_page_wait_ms=int(os.getenv("CLINICAL_MONITOR_CDE_PAGE_WAIT_MS", "1800")),
         china_drug_trials_page_wait_ms=int(
-            os.getenv("CLINICAL_MONITOR_CHINA_DRUG_TRIALS_PAGE_WAIT_MS", "1500")
+            os.getenv("CLINICAL_MONITOR_CHINA_DRUG_TRIALS_PAGE_WAIT_MS", "1000")
         ),
-        nmpa_page_wait_seconds=float(os.getenv("CLINICAL_MONITOR_NMPA_PAGE_WAIT_SECONDS", "2.0")),
+        nmpa_page_wait_seconds=float(os.getenv("CLINICAL_MONITOR_NMPA_PAGE_WAIT_SECONDS", "1.2")),
+        nmpa_max_workers=_get_positive_int("CLINICAL_MONITOR_NMPA_MAX_WORKERS", 1),
         nmpa_acceptance_filter=_get_optional_str(
             "CLINICAL_MONITOR_NMPA_ACCEPTANCE_FILTER",
             r"^.X[HS]",

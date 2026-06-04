@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Iterable
 from functools import lru_cache
 import re
 from threading import Lock
@@ -27,6 +28,14 @@ TRANSLATION_RETRY_BACKOFF_SECONDS = 1.0
 
 
 def translate_registry_title(record: NormalizedRecord) -> str | None:
+    title = get_registry_title_lookup_key(record)
+    if title is None:
+        return None
+
+    return _translate_text_to_zh_cn(title)
+
+
+def get_registry_title_lookup_key(record: NormalizedRecord) -> str | None:
     settings = load_settings()
     if not settings.export_translate_titles:
         return None
@@ -38,7 +47,33 @@ def translate_registry_title(record: NormalizedRecord) -> str | None:
     if not title or _CJK_RE.search(title) or not _LATIN_RE.search(title):
         return None
 
-    return _translate_text_to_zh_cn(title)
+    return title
+
+
+def build_registry_title_translations(records: Iterable[NormalizedRecord]) -> dict[str, str | None]:
+    unique_titles = list(
+        dict.fromkeys(
+            title
+            for record in records
+            if (title := get_registry_title_lookup_key(record)) is not None
+        )
+    )
+    if not unique_titles:
+        return {}
+
+    with _TRANSLATION_CACHE_LOCK:
+        cache = _load_translation_cache()
+        updated = False
+        for title in unique_titles:
+            if title in cache:
+                continue
+            cache[title] = _translate_text_to_zh_cn_uncached(title)
+            updated = True
+        if updated:
+            _save_translation_cache(cache)
+            _translate_text_to_zh_cn.cache_clear()
+
+        return {title: cache.get(title) for title in unique_titles}
 
 
 @lru_cache(maxsize=1)
@@ -78,13 +113,20 @@ def _translate_text_to_zh_cn(text: str) -> str | None:
         if text in cache:
             return cache[text]
 
+    translated_text = _translate_text_to_zh_cn_uncached(text)
+
+    with _TRANSLATION_CACHE_LOCK:
+        cache = _load_translation_cache()
+        cache[text] = translated_text
+        _save_translation_cache(cache)
+
+    return translated_text
+
+
+def _translate_text_to_zh_cn_uncached(text: str) -> str | None:
     try:
         payload = _request_translation_payload(text)
     except (httpx.HTTPError, ValueError):
-        with _TRANSLATION_CACHE_LOCK:
-            cache = _load_translation_cache()
-            cache[text] = None
-            _save_translation_cache(cache)
         return None
 
     segments = payload[0] if isinstance(payload, list) and payload else []
@@ -95,11 +137,6 @@ def _translate_text_to_zh_cn(text: str) -> str | None:
     ).strip()
     if not translated_text or translated_text == text:
         translated_text = None
-
-    with _TRANSLATION_CACHE_LOCK:
-        cache = _load_translation_cache()
-        cache[text] = translated_text
-        _save_translation_cache(cache)
 
     return translated_text
 

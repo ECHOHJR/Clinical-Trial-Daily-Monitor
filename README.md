@@ -269,6 +269,7 @@ ERROR: file:///C:/Users/<your-user> does not appear to be a Python project: neit
 - `CLINICAL_MONITOR_REQUEST_DELAY`：全局请求间隔
 - `CLINICAL_MONITOR_EXPORT_TRANSLATE_TITLES`：是否启用标题翻译缓存
 - `CLINICAL_MONITOR_ENABLE_NMPA_APPROVAL`：是否启用 NMPA 批准公告抓取
+- `CLINICAL_MONITOR_NMPA_MAX_WORKERS`：NMPA 相关源在 `run-all` 中的最大并发数，默认 `1`
 
 ## 快速开始
 
@@ -277,6 +278,37 @@ ERROR: file:///C:/Users/<your-user> does not appear to be a Python project: neit
 ```bash
 python scripts/run_cli.py run-all --date 2026-05-08
 ```
+
+如果你想先完成抓取、把日报导出放到后面单独执行，可以使用：
+
+```bash
+python scripts/run_cli.py run-all --date 2026-05-08 --skip-export
+```
+
+说明：`run-all` 的 JSON 结果现在会额外包含每个数据源的 `fetch_seconds`、`write_seconds`、`total_seconds`，以及整次运行的 `translation_seconds`、`export_seconds`、`total_seconds`，便于判断慢点是在抓取、入库、翻译还是导出阶段。
+默认情况下，成功源会省略 `failed_count=0`、`error=null`、空 `fetch_metrics` 这类重复字段；失败源仍会保留完整错误信息。
+
+当前 `run-all` 的调度结构如下：
+
+```mermaid
+flowchart LR
+  A[run-all] --> B[China lane]
+  A --> C[NMPA lane]
+  A --> D[Other sources lane]
+
+  B --> B1[china_drug_trials]
+
+  C --> C1[nmpa_approval]
+  C --> C2[nmpa_innovation_drug]
+
+  D --> D1[clinicaltrials_gov]
+  D --> D2[eu_ctis]
+  D --> D3[fda]
+  D --> D4[chictr]
+  D --> D5[cde]
+```
+
+说明：这样拆分的目的不是改变抓取语义，而是把最重的 China 浏览器链、NMPA 浏览器链和其他源分开调度，减少启动和页面预热阶段的资源争抢。
 
 导出日报：
 
@@ -316,10 +348,13 @@ python scripts/run_cli.py export-daily --date 2026-05-11
 - NMPA 相关抓取默认以可见浏览器模式运行，以降低无头模式被目标站点拦截的概率；如需尝试无头模式，可设置 `CLINICAL_MONITOR_NMPA_HEADLESS=true`。
 - 首次启用 Playwright 时，除了安装 Python 包，还应执行 `python -m playwright install chromium` 下载浏览器运行时；这份 Chromium 在满足条件时也会被 NMPA 复用。
 - NMPA 批准公告抓取依赖可用的 Chromium 内核浏览器；程序会优先按下面顺序寻找浏览器：显式配置的 `CLINICAL_MONITOR_NMPA_BROWSER_EXECUTABLE`、项目目录内的浏览器副本、Playwright 已安装的 Chromium，最后才回退到本机已安装的 Chrome 或 Edge。
-- 如果本机浏览器主版本与自动下载的驱动不匹配，程序会尝试根据启动报错或本地浏览器信息回退一次，但这并不保证所有环境都能自动修复。
+- 如果本机浏览器主版本与自动下载的驱动不匹配，程序会尝试优先读取本地浏览器可执行文件的版本信息；在 Windows 上，这一步会优先读取 exe 自身的版本元数据，避免 `chrome.exe --version` 只唤起现有浏览器会话而拿不到版本号。
+- 当 `CLINICAL_MONITOR_NMPA_MAX_WORKERS=1` 时，NMPA 相关源会复用同一个 shared driver 会话；这样可以减少额外浏览器实例数量，并保持当前较稳定的启动路径。
 - 某些站点存在临时网络波动、限流或反爬验证，即使依赖安装完整，单次运行也可能失败或需要重试。
 - 可通过 `CLINICAL_MONITOR_CDE_PAGE_WAIT_MS`、`CLINICAL_MONITOR_CHINA_DRUG_TRIALS_PAGE_WAIT_MS` 和 `CLINICAL_MONITOR_NMPA_PAGE_WAIT_SECONDS` 调整页面预热等待时间。
 - 可通过 `CLINICAL_MONITOR_NMPA_BROWSER_CHANNEL`、`CLINICAL_MONITOR_NMPA_BROWSER_EXECUTABLE` 和 `CLINICAL_MONITOR_NMPA_BROWSER_VERSION_MAIN` 覆盖浏览器通道、可执行文件路径和主版本号。
+- `run-all` 当前会按 China / NMPA / 其他源三路调度；如需进一步收紧本机浏览器并发占用，可通过 `CLINICAL_MONITOR_NMPA_MAX_WORKERS` 调小 NMPA 通道上限。
+- 当前默认等待值已经按“优先速度”做过一轮下调；如果后续发现某个浏览器源在你本机上偶发不稳定，优先把对应的 `*_REQUEST_DELAY` 或 `*_PAGE_WAIT_*` 环境变量适当调回更高值。
 
 建议按下面的顺序排查浏览器相关运行问题：
 
@@ -331,6 +366,8 @@ python scripts/run_cli.py export-daily --date 2026-05-11
 ## 失败处理行为
 
 `run-all` 会尝试执行所有已配置数据源。即使其中一个或多个数据源临时失败，命令仍会返回结构化 JSON，并在可行时继续生成日报，同时在结果中列出失败的数据源。
+
+如果使用 `--skip-export`，则本次运行只执行抓取与入库，不会在结尾生成日报文件。
 
 ## 开发说明
 

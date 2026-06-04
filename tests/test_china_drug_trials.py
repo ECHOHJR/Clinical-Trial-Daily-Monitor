@@ -138,6 +138,21 @@ def test_map_record_falls_back_to_phase_in_summary_text() -> None:
         assert record.study_phase == "Ⅰ/Ⅱ期"
 
 
+def test_extract_first_published_date_reads_date_without_full_parse() -> None:
+        source = ChinaDrugTrialsSource(Settings())
+        detail_html = """
+        <html>
+            <body>
+                <table>
+                    <tr><td>申请人联系人</td><td>李四</td><td>首次公示信息日期</td><td>2026-05-09</td></tr>
+                </table>
+            </body>
+        </html>
+        """
+
+        assert source._extract_first_published_date(detail_html) == date(2026, 5, 9)
+
+
 def test_post_html_uses_in_page_fetch() -> None:
     source = ChinaDrugTrialsSource(Settings())
 
@@ -359,7 +374,14 @@ def test_fetch_records_keeps_scanning_mixed_dates_on_same_page(monkeypatch) -> N
     monkeypatch.setattr(source, "_open_page", lambda: _PageSession())
     monkeypatch.setattr(source, "_fetch_list_html", lambda page, current_page: "page-1")
     monkeypatch.setattr(source, "_parse_list_html", lambda html: (rows, 1))
-    monkeypatch.setattr(source, "_fetch_detail_html", lambda page, internal_id, row_index: internal_id)
+    monkeypatch.setattr(
+        source,
+        "_fetch_detail_html_batch",
+        lambda page, page_rows: {
+            (row["internal_id"], row["row_index"]): row["internal_id"]
+            for row in page_rows
+        },
+    )
 
     def _map_record(row: dict[str, str], detail_html: str) -> NormalizedRecord:
         return NormalizedRecord(
@@ -375,6 +397,52 @@ def test_fetch_records_keeps_scanning_mixed_dates_on_same_page(monkeypatch) -> N
     records = list(source.fetch_records())
 
     assert [record.source_record_id for record in records] == ["CTR20260001", "CTR20260003"]
+
+
+def test_fetch_records_skips_full_mapping_for_old_detail_dates(monkeypatch) -> None:
+    source = ChinaDrugTrialsSource(
+        Settings(capture_start_date=date(2026, 5, 11), capture_end_date=date(2026, 5, 11), request_delay=0)
+    )
+    row = {
+        "internal_id": "old-a",
+        "row_index": "1",
+        "registry_number": "CTR20260001",
+        "status": "进行中",
+        "drug": "Drug A",
+        "indication": "Condition A",
+        "title": "Title A",
+    }
+
+    class _PageSession:
+        def __enter__(self):
+            return object()
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+    monkeypatch.setattr(source, "_open_page", lambda: _PageSession())
+    monkeypatch.setattr(source, "_fetch_list_html", lambda page, current_page: "page-1")
+    monkeypatch.setattr(source, "_parse_list_html", lambda html: ([row], 1))
+    monkeypatch.setattr(
+        source,
+        "_fetch_detail_html_batch",
+        lambda page, page_rows: {
+            (item["internal_id"], item["row_index"]): (
+                "<html><table><tr><td>首次公示信息日期</td><td>2026-05-09</td></tr></table></html>"
+            )
+            for item in page_rows
+        },
+    )
+
+    def _map_record(row: dict[str, str], detail_html: str) -> NormalizedRecord:
+        raise AssertionError("old out-of-window detail should not be fully mapped")
+
+    monkeypatch.setattr(source, "_map_record", _map_record)
+
+    records = list(source.fetch_records())
+
+    assert records == []
+    assert source.get_fetch_metrics()["before_window_skips"] == 1
 
 
 def test_fetch_records_keeps_scanning_later_pages_after_old_page(monkeypatch) -> None:
@@ -424,7 +492,14 @@ def test_fetch_records_keeps_scanning_later_pages_after_old_page(monkeypatch) ->
         "_parse_list_html",
         lambda html: (pages[int(html.split("-")[1])], 2),
     )
-    monkeypatch.setattr(source, "_fetch_detail_html", lambda page, internal_id, row_index: internal_id)
+    monkeypatch.setattr(
+        source,
+        "_fetch_detail_html_batch",
+        lambda page, page_rows: {
+            (row["internal_id"], row["row_index"]): row["internal_id"]
+            for row in page_rows
+        },
+    )
 
     def _map_record(row: dict[str, str], detail_html: str) -> NormalizedRecord:
         return NormalizedRecord(
@@ -440,6 +515,67 @@ def test_fetch_records_keeps_scanning_later_pages_after_old_page(monkeypatch) ->
     records = list(source.fetch_records())
 
     assert [record.source_record_id for record in records] == ["CTR20261674"]
+
+
+def test_fetch_records_stops_after_five_consecutive_old_pages(monkeypatch) -> None:
+    source = ChinaDrugTrialsSource(
+        Settings(capture_start_date=date(2026, 5, 13), capture_end_date=date(2026, 5, 13), request_delay=0)
+    )
+    requested_pages: list[int] = []
+
+    class _PageSession:
+        def __enter__(self):
+            return object()
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+    monkeypatch.setattr(source, "_open_page", lambda: _PageSession())
+    monkeypatch.setattr(source, "_fetch_list_html", lambda page, current_page: f"page-{current_page}")
+
+    def _parse_list_html(html: str):
+        current_page = int(html.split("-")[1])
+        requested_pages.append(current_page)
+        return (
+            [
+                {
+                    "internal_id": f"old-{current_page}",
+                    "row_index": "1",
+                    "registry_number": f"CTR2026{current_page:04d}",
+                    "status": "进行中",
+                    "drug": "Drug A",
+                    "indication": "Condition A",
+                    "title": f"Title {current_page}",
+                }
+            ],
+            50,
+        )
+
+    monkeypatch.setattr(source, "_parse_list_html", _parse_list_html)
+    monkeypatch.setattr(
+        source,
+        "_fetch_detail_html_batch",
+        lambda page, page_rows: {
+            (row["internal_id"], row["row_index"]): row["internal_id"]
+            for row in page_rows
+        },
+    )
+    monkeypatch.setattr(
+        source,
+        "_map_record",
+        lambda row, detail_html: NormalizedRecord(
+            source="china_drug_trials",
+            source_record_id=row["registry_number"],
+            registry_number=row["registry_number"],
+            title=row["title"],
+            first_published_date=date(2026, 5, 12),
+        ),
+    )
+
+    records = list(source.fetch_records())
+
+    assert records == []
+    assert requested_pages == list(range(1, 6))
 
 
 def test_fetch_records_verifies_registry_number_when_detail_is_incomplete(monkeypatch) -> None:
@@ -470,6 +606,14 @@ def test_fetch_records_verifies_registry_number_when_detail_is_incomplete(monkey
     monkeypatch.setattr(source, "_open_page", lambda: _PageSession())
     monkeypatch.setattr(source, "_fetch_list_html", lambda page, current_page: "page-1")
     monkeypatch.setattr(source, "_parse_list_html", lambda html: ([initial_row], 1))
+    monkeypatch.setattr(
+        source,
+        "_fetch_detail_html_batch",
+        lambda page, page_rows: {
+            (row["internal_id"], row["row_index"]): f"{row['internal_id']}:{row['row_index']}"
+            for row in page_rows
+        },
+    )
     monkeypatch.setattr(
         source,
         "_fetch_detail_html",
@@ -544,6 +688,14 @@ def test_fetch_records_skips_refetch_when_registry_verification_hits_same_row(mo
         return f"{internal_id}:{row_index}"
 
     monkeypatch.setattr(source, "_fetch_detail_html", _fetch_detail_html)
+    monkeypatch.setattr(
+        source,
+        "_fetch_detail_html_batch",
+        lambda page, page_rows: {
+            (row["internal_id"], row["row_index"]): _fetch_detail_html(page, row["internal_id"], row["row_index"])
+            for row in page_rows
+        },
+    )
     monkeypatch.setattr(source, "_search_row_by_registry_number", lambda page, registry_number: dict(initial_row))
 
     def _map_record(row: dict[str, str], detail_html: str) -> NormalizedRecord:
@@ -582,4 +734,85 @@ def test_fetch_records_raises_when_main_list_page_returns_no_rows(monkeypatch) -
 
     with pytest.raises(RuntimeError, match="returned no rows"):
         list(source.fetch_records())
+
+
+def test_fetch_records_collects_fetch_metrics(monkeypatch) -> None:
+    source = ChinaDrugTrialsSource(
+        Settings(capture_start_date=date(2026, 5, 18), capture_end_date=date(2026, 5, 18), request_delay=0)
+    )
+    initial_row = {
+        "internal_id": "initial-id",
+        "row_index": "1",
+        "registry_number": "CTR20261891",
+        "status": "进行中",
+        "drug": "ZG006",
+        "indication": "神经内分泌癌",
+        "title": "初始标题",
+    }
+    verified_row = {
+        **initial_row,
+        "internal_id": "verified-id",
+    }
+
+    class _PageSession:
+        def __enter__(self):
+            source._add_fetch_seconds("open_page_seconds", 0.01)
+            return object()
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+    monkeypatch.setattr(source, "_open_page", lambda: _PageSession())
+    monkeypatch.setattr(source, "_fetch_list_html", lambda page, current_page: "page-1")
+    monkeypatch.setattr(source, "_parse_list_html", lambda html: ([initial_row], 1))
+    monkeypatch.setattr(
+        source,
+        "_fetch_detail_html_batch",
+        lambda page, page_rows: {
+            (row["internal_id"], row["row_index"]): f"{row['internal_id']}:{row['row_index']}"
+            for row in page_rows
+        },
+    )
+    monkeypatch.setattr(
+        source,
+        "_fetch_detail_html",
+        lambda page, internal_id, row_index: f"{internal_id}:{row_index}",
+    )
+    monkeypatch.setattr(source, "_search_row_by_registry_number", lambda page, registry_number: verified_row)
+
+    def _map_record(row: dict[str, str], detail_html: str) -> NormalizedRecord:
+        if detail_html == "initial-id:1":
+            return NormalizedRecord(
+                source="china_drug_trials",
+                source_record_id=row["registry_number"],
+                registry_number=row["registry_number"],
+                title=row["title"],
+                first_published_date=None,
+            )
+        return NormalizedRecord(
+            source="china_drug_trials",
+            source_record_id=row["registry_number"],
+            registry_number=row["registry_number"],
+            title="复核成功标题",
+            sponsor="示例申办方",
+            first_published_date=date(2026, 5, 18),
+        )
+
+    monkeypatch.setattr(source, "_map_record", _map_record)
+
+    records = list(source.fetch_records())
+    metrics = source.get_fetch_metrics()
+
+    assert len(records) == 1
+    assert metrics["pages_scanned"] == 1
+    assert metrics["detail_batches"] == 1
+    assert metrics["detail_requests"] == 1
+    assert metrics["verification_searches"] == 1
+    assert metrics["verification_detail_requests"] == 1
+    assert metrics["yielded_records"] == 1
+    assert metrics["open_page_seconds"] >= 0.01
+    assert metrics["list_request_seconds"] >= 0.0
+    assert metrics["detail_request_seconds"] >= 0.0
+    assert metrics["verify_search_seconds"] >= 0.0
+    assert metrics["verify_detail_seconds"] >= 0.0
 

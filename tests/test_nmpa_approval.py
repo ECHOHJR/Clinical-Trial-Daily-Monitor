@@ -3,6 +3,8 @@
 from datetime import date
 from pathlib import Path
 import subprocess
+from urllib.error import URLError
+from types import SimpleNamespace
 
 import pytest
 
@@ -242,6 +244,12 @@ def test_create_driver_uses_version_specific_driver_binary(monkeypatch, tmp_path
     assert Path(str(captured_kwargs["browser_executable_path"])) == Path(
         "C:/Program Files/Google/Chrome/Application/chrome.exe"
     )
+    option_arguments = captured_kwargs["options"].arguments
+    assert "--disable-background-networking" in option_arguments
+    assert "--disable-component-update" in option_arguments
+    assert "--disable-extensions" in option_arguments
+    assert "--disable-sync" in option_arguments
+    assert "--metrics-recording-only" in option_arguments
 
 
 def test_resolve_browser_major_version_caches_detected_version(monkeypatch) -> None:
@@ -262,6 +270,30 @@ def test_resolve_browser_major_version_caches_detected_version(monkeypatch) -> N
     assert first == 148
     assert second == 148
     assert detect_calls == [browser_path]
+
+
+def test_resolve_browser_major_version_from_binary_prefers_windows_metadata(monkeypatch) -> None:
+    source = NMPAApprovalSource(Settings())
+    browser_path = Path("C:/Program Files/Google/Chrome/Application/chrome.exe")
+
+    monkeypatch.setattr(
+        "clinical_monitor.sources.nmpa_approval.platform.system",
+        lambda: "Windows",
+    )
+    monkeypatch.setattr(
+        source,
+        "_resolve_browser_major_version_from_windows_metadata",
+        lambda executable_path: 148,
+    )
+
+    def _raise_if_called(*args, **kwargs):
+        raise AssertionError("subprocess detection should not run when Windows metadata is available")
+
+    monkeypatch.setattr("clinical_monitor.sources.nmpa_approval.subprocess.run", _raise_if_called)
+
+    detected = source._resolve_browser_major_version_from_binary(browser_path)
+
+    assert detected == 148
 
 
 def test_create_driver_with_retries_recovers_from_file_exists_conflict(monkeypatch, tmp_path) -> None:
@@ -308,6 +340,91 @@ def test_create_driver_with_retries_recovers_from_file_exists_conflict(monkeypat
     assert cleanup_calls == [tmp_path / "profile"]
     assert sleep_calls == [1.0]
     assert not target_path.exists()
+    metrics = source.get_fetch_metrics()
+    assert metrics["driver_create_seconds"] >= 0.0
+    assert metrics["driver_retry_wait_seconds"] >= 0.0
+
+
+def test_create_driver_with_retries_recovers_from_transient_chrome_not_reachable(monkeypatch, tmp_path) -> None:
+    source = NMPAApprovalSource(Settings())
+    create_calls: list[int | None] = []
+
+    class FakeUC:
+        class ChromeOptions:
+            def add_argument(self, argument: str) -> None:
+                return None
+
+    class FakeSessionNotCreated(Exception):
+        pass
+
+    def _fake_create_driver(uc, browser_executable_path, version_main, profile_dir):
+        create_calls.append(version_main)
+        if len(create_calls) == 1:
+            raise FakeSessionNotCreated(
+                "Message: session not created: cannot connect to chrome at 127.0.0.1:65119\n"
+                "from chrome not reachable"
+            )
+        return object()
+
+    sleep_calls: list[float] = []
+    cleanup_calls: list[Path] = []
+    monkeypatch.setattr(source, "_create_driver", _fake_create_driver)
+    monkeypatch.setattr(source, "_cleanup_failed_driver_attempt", lambda profile_dir, attempt, exc: cleanup_calls.append(profile_dir))
+    monkeypatch.setattr("clinical_monitor.sources.nmpa_approval.time.sleep", lambda seconds: sleep_calls.append(seconds))
+
+    driver = source._create_driver_with_retries(
+        FakeUC,
+        None,
+        147,
+        tmp_path / "profile",
+        FakeSessionNotCreated,
+    )
+
+    assert driver is not None
+    assert create_calls == [147, 147]
+    assert cleanup_calls == [tmp_path / "profile"]
+    assert sleep_calls == [1.0]
+
+
+def test_create_driver_with_retries_recovers_from_transient_urlopen_reset(monkeypatch, tmp_path) -> None:
+    source = NMPAApprovalSource(Settings())
+    create_calls: list[int | None] = []
+
+    class FakeUC:
+        class ChromeOptions:
+            def add_argument(self, argument: str) -> None:
+                return None
+
+    class FakeSessionNotCreated(Exception):
+        pass
+
+    def _fake_create_driver(uc, browser_executable_path, version_main, profile_dir):
+        create_calls.append(version_main)
+        if len(create_calls) == 1:
+            raise URLError("[WinError 10054] 远程主机强迫关闭了一个现有的连接。")
+        return object()
+
+    sleep_calls: list[float] = []
+    cleanup_calls: list[Path] = []
+    monkeypatch.setattr(source, "_create_driver", _fake_create_driver)
+    monkeypatch.setattr(source, "_cleanup_failed_driver_attempt", lambda profile_dir, attempt, exc: cleanup_calls.append(profile_dir))
+    monkeypatch.setattr("clinical_monitor.sources.nmpa_approval.time.sleep", lambda seconds: sleep_calls.append(seconds))
+
+    driver = source._create_driver_with_retries(
+        FakeUC,
+        None,
+        147,
+        tmp_path / "profile",
+        FakeSessionNotCreated,
+    )
+
+    assert driver is not None
+    assert create_calls == [147, 147]
+    assert cleanup_calls == [tmp_path / "profile"]
+    assert sleep_calls == [1.0]
+    metrics = source.get_fetch_metrics()
+    assert metrics["driver_create_seconds"] >= 0.0
+    assert metrics["driver_retry_wait_seconds"] >= 0.0
 
 
 def test_wait_for_page_ready_returns_early_when_document_complete(monkeypatch) -> None:
@@ -435,6 +552,74 @@ def test_cleanup_browser_processes_windows_kills_each_profile_process_tree(monke
     source._cleanup_browser_processes_windows(profile_dir, 111)
 
     assert killed_pids == [111, 222, 333]
+
+
+def test_fetch_records_collects_fetch_metrics(monkeypatch) -> None:
+    source = NMPAApprovalSource(
+        Settings(capture_start_date=date(2026, 5, 11), capture_end_date=date(2026, 5, 11), request_delay=0)
+    )
+
+    class _DriverSession:
+        def __enter__(self):
+            source._add_fetch_seconds("open_driver_seconds", 0.02)
+            return object()
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+    item = {
+        "title": "2026年05月11日药品批准证明文件送达信息 (2026-05-11)",
+        "published_date": date(2026, 5, 11),
+        "detail_url": "https://www.nmpa.gov.cn/detail.html",
+        "detail_slug": "detail.html",
+    }
+    detail = {
+        "title": "详情标题",
+        "fields": {"药品名称": "示例药品", "申请人": "示例企业"},
+        "content_text": "正文摘要",
+        "entries": [],
+    }
+
+    monkeypatch.setattr(source, "_open_driver", lambda: _DriverSession())
+    monkeypatch.setattr(
+        source,
+        "_load_page_html",
+        lambda driver, url: "<html>list</html>" if url.endswith("index.html") else "<html>detail</html>",
+    )
+    monkeypatch.setattr(source, "_parse_list_items", lambda html: [item])
+    monkeypatch.setattr(source, "_parse_detail_html", lambda html: detail)
+    monkeypatch.setattr(
+        source,
+        "_map_item",
+        lambda item, detail, detail_html: NormalizedRecord(
+            source="nmpa_approval",
+            source_record_id="detail.html",
+            title="详情标题",
+            sponsor="示例企业",
+            first_published_date=date(2026, 5, 11),
+        ),
+    )
+
+    records = list(source.fetch_records())
+    metrics = source.get_fetch_metrics()
+
+    assert len(records) == 1
+    assert metrics["open_driver_seconds"] >= 0.02
+    assert metrics["driver_create_seconds"] >= 0.0
+    assert metrics["driver_retry_wait_seconds"] >= 0.0
+    assert metrics["cleanup_seconds"] >= 0.0
+    assert metrics["list_page_seconds"] >= 0.0
+    assert metrics["list_parse_seconds"] >= 0.0
+    assert metrics["detail_page_seconds"] >= 0.0
+    assert metrics["detail_parse_seconds"] >= 0.0
+    assert metrics["map_record_seconds"] >= 0.0
+    assert metrics["throttle_seconds"] >= 0.0
+    assert metrics["list_items"] == 1
+    assert metrics["detail_pages"] == 1
+    assert metrics["detail_entries"] == 0
+    assert metrics["yielded_records"] == 1
+    assert metrics["after_window_skips"] == 0
+    assert metrics["before_window_skips"] == 0
 
 
 

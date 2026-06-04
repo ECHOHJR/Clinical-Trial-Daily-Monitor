@@ -13,6 +13,23 @@ from clinical_monitor.pipelines import run_all_sources, run_single_source
 from clinical_monitor.storage import Database
 
 
+def _build_source_result_payload(result) -> dict:
+    payload = {
+        "status": result.status,
+        "new_count": result.new_count,
+        "fetch_seconds": result.fetch_seconds,
+        "write_seconds": result.write_seconds,
+        "total_seconds": result.total_seconds,
+    }
+    if result.failed_count:
+        payload["failed_count"] = result.failed_count
+    if result.error is not None:
+        payload["error"] = result.error
+    if result.fetch_metrics:
+        payload["fetch_metrics"] = result.fetch_metrics
+    return payload
+
+
 def _emit_json(payload: dict) -> None:
     sys.stdout.write(json.dumps(payload, ensure_ascii=True) + "\n")
     sys.stdout.flush()
@@ -36,6 +53,11 @@ def build_parser() -> argparse.ArgumentParser:
         dest="capture_date",
         required=True,
         help="Published date to capture in YYYY-MM-DD format.",
+    )
+    run_all_parser.add_argument(
+        "--skip-export",
+        action="store_true",
+        help="Fetch all configured sources without exporting the daily report.",
     )
     export_daily_parser = subparsers.add_parser(
         "export-daily",
@@ -90,31 +112,28 @@ def main() -> None:
             return
 
         if args.command == "run-all":
-            results = run_all_sources(settings)
+            run_result = run_all_sources(settings, export_after_run=not args.skip_export)
             failed_sources = {
-                source_name: {
-                    "status": result.status,
-                    "new_count": result.new_count,
-                    "failed_count": result.failed_count,
-                    "error": result.error,
-                }
-                for source_name, result in results.items()
+                source_name: _build_source_result_payload(result)
+                for source_name, result in run_result.results.items()
                 if result.status != "completed"
             }
-            _emit_json({
+            payload = {
                 "status": "completed_with_failures" if failed_sources else "completed",
                 "command": args.command,
+                "report_date": run_result.report_date.isoformat(),
+                "export_performed": run_result.export_performed,
+                "translation_seconds": run_result.translation_seconds,
+                "export_seconds": run_result.export_seconds,
+                "total_seconds": run_result.total_seconds,
                 "results": {
-                    source_name: {
-                        "status": result.status,
-                        "new_count": result.new_count,
-                        "failed_count": result.failed_count,
-                        "error": result.error,
-                    }
-                    for source_name, result in results.items()
+                    source_name: _build_source_result_payload(result)
+                    for source_name, result in run_result.results.items()
                 },
-                "failed_sources": failed_sources,
-            })
+            }
+            if failed_sources:
+                payload["failed_sources"] = failed_sources
+            _emit_json(payload)
             return
 
         if args.command == "export-daily":
@@ -125,6 +144,7 @@ def main() -> None:
                 "command": args.command,
                 "report_date": report.report_date.isoformat(),
                 "record_count": report.record_count,
+                "translation_seconds": report.translation_seconds,
                 "xlsx_path": str(report.xlsx_path),
             }
             if report.csv_path is not None:
