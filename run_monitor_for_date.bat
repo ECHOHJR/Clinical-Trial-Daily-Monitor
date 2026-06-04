@@ -90,7 +90,7 @@ if errorlevel 1 goto :fail
 echo.
 echo ============================================================
 echo   Finished. Output files:
-echo   data\exports\daily_records_%REPORT_DATE%.xlsx
+echo   _local\exports\daily_records_%REPORT_DATE%.xlsx
 echo ============================================================
 if exist "%RUN_ALL_JSON%" del "%RUN_ALL_JSON%"
 if exist "%EXPORT_JSON%" del "%EXPORT_JSON%"

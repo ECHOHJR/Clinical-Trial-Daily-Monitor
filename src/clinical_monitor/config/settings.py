@@ -104,10 +104,10 @@ def _resolve_nmpa_browser_executable_path() -> Path | None:
 @dataclass(frozen=True)
 class Settings:
     environment: str = "development"
-    db_path: Path = _PROJECT_ROOT / "data" / "clinical_monitor.db"
-    export_dir: Path = _PROJECT_ROOT / "data" / "exports"
-    raw_dir: Path = _PROJECT_ROOT / "data" / "raw"
-    translation_cache_path: Path = _PROJECT_ROOT / "data" / "title_translation_cache.json"
+    db_path: Path = _PROJECT_ROOT / "_local" / "clinical_monitor.db"
+    export_dir: Path = _PROJECT_ROOT / "_local" / "exports"
+    raw_dir: Path = _PROJECT_ROOT / "_local" / "raw"
+    translation_cache_path: Path = _PROJECT_ROOT / "_local" / "title_translation_cache.json"
     request_timeout: int = 30
     request_delay: float = 0.2
     source_request_delays: dict[str, float] = field(
@@ -217,13 +217,13 @@ def load_settings() -> Settings:
     request_delay = float(os.getenv("CLINICAL_MONITOR_REQUEST_DELAY", "0.2"))
     return Settings(
         environment=os.getenv("CLINICAL_MONITOR_ENV", "development"),
-        db_path=Path(os.getenv("CLINICAL_MONITOR_DB_PATH", str(_PROJECT_ROOT / "data" / "clinical_monitor.db"))),
-        export_dir=Path(os.getenv("CLINICAL_MONITOR_EXPORT_DIR", str(_PROJECT_ROOT / "data" / "exports"))),
-        raw_dir=Path(os.getenv("CLINICAL_MONITOR_RAW_DIR", str(_PROJECT_ROOT / "data" / "raw"))),
+        db_path=Path(os.getenv("CLINICAL_MONITOR_DB_PATH", str(_PROJECT_ROOT / "_local" / "clinical_monitor.db"))),
+        export_dir=Path(os.getenv("CLINICAL_MONITOR_EXPORT_DIR", str(_PROJECT_ROOT / "_local" / "exports"))),
+        raw_dir=Path(os.getenv("CLINICAL_MONITOR_RAW_DIR", str(_PROJECT_ROOT / "_local" / "raw"))),
         translation_cache_path=Path(
             os.getenv(
                 "CLINICAL_MONITOR_TRANSLATION_CACHE_PATH",
-                str(_PROJECT_ROOT / "data" / "title_translation_cache.json"),
+                str(_PROJECT_ROOT / "_local" / "title_translation_cache.json"),
             )
         ),
         request_timeout=int(os.getenv("CLINICAL_MONITOR_REQUEST_TIMEOUT", "30")),

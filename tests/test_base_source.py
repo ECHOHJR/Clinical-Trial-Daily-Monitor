@@ -86,18 +86,18 @@ def test_load_settings_anchors_default_paths_to_project_root(monkeypatch) -> Non
     settings = load_settings()
 
     assert settings.db_path.name == "clinical_monitor.db"
-    assert settings.db_path.parent.name == "data"
-    data_dir = settings.db_path.parent
-    assert data_dir == settings.export_dir.parent
-    assert data_dir == settings.raw_dir.parent
-    assert data_dir == settings.translation_cache_path.parent
+    assert settings.db_path.parent.name == "_local"
+    local_dir = settings.db_path.parent
+    assert local_dir == settings.export_dir.parent
+    assert local_dir == settings.raw_dir.parent
+    assert local_dir == settings.translation_cache_path.parent
 
-    project_root = data_dir.parent
+    project_root = local_dir.parent
     assert project_root == settings.export_dir.parent.parent
     assert project_root == settings.raw_dir.parent.parent
     assert project_root == settings.translation_cache_path.parent.parent
     assert settings.export_dir.name == "exports"
-    assert settings.export_dir.parent.name == "data"
+    assert settings.export_dir.parent.name == "_local"
     assert settings.raw_dir.name == "raw"
     assert settings.translation_cache_path.name == "title_translation_cache.json"
 
