@@ -80,25 +80,21 @@ def test_load_settings_falls_back_to_default_nmpa_workers_on_invalid_value(monke
 def test_load_settings_anchors_default_paths_to_project_root(monkeypatch) -> None:
     monkeypatch.delenv("CLINICAL_MONITOR_DB_PATH", raising=False)
     monkeypatch.delenv("CLINICAL_MONITOR_EXPORT_DIR", raising=False)
-    monkeypatch.delenv("CLINICAL_MONITOR_RAW_DIR", raising=False)
     monkeypatch.delenv("CLINICAL_MONITOR_TRANSLATION_CACHE_PATH", raising=False)
 
     settings = load_settings()
 
     assert settings.db_path.name == "clinical_monitor.db"
-    assert settings.db_path.parent.name == "_local"
-    local_dir = settings.db_path.parent
-    assert local_dir == settings.export_dir.parent
-    assert local_dir == settings.raw_dir.parent
-    assert local_dir == settings.translation_cache_path.parent
+    assert settings.db_path.parent.name == "db"
+    data_dir = settings.db_path.parent.parent
+    assert data_dir.name == "data"
+    assert data_dir == settings.export_dir.parent
 
-    project_root = local_dir.parent
-    assert project_root == settings.export_dir.parent.parent
-    assert project_root == settings.raw_dir.parent.parent
+    project_root = data_dir.parent
     assert project_root == settings.translation_cache_path.parent.parent
     assert settings.export_dir.name == "exports"
-    assert settings.export_dir.parent.name == "_local"
-    assert settings.raw_dir.name == "raw"
+    assert settings.export_dir.parent.parent == project_root
+    assert settings.translation_cache_path.parent.name == "_local"
     assert settings.translation_cache_path.name == "title_translation_cache.json"
 
 

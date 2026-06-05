@@ -3,9 +3,12 @@ from __future__ import annotations
 import argparse
 from dataclasses import replace
 from datetime import date
+from datetime import datetime
 import json
 import logging
+from pathlib import Path
 import sys
+import traceback
 
 from clinical_monitor.config import load_settings
 from clinical_monitor.exporters import export_daily_report, summarize_daily_report
@@ -33,6 +36,67 @@ def _build_source_result_payload(result) -> dict:
 def _emit_json(payload: dict) -> None:
     sys.stdout.write(json.dumps(payload, ensure_ascii=True) + "\n")
     sys.stdout.flush()
+
+
+def _failure_dir_from_settings(settings) -> Path:
+    return settings.translation_cache_path.parent / "failures"
+
+
+def _fallback_failure_dir() -> Path:
+    return Path.cwd() / "_local" / "failures"
+
+
+def _write_failure_artifacts(
+    settings,
+    *,
+    command: str | None,
+    result_payload: dict,
+    stderr_text: str,
+    exit_code: int,
+    failed_sources: dict[str, dict] | None = None,
+) -> Path:
+    base_dir = _failure_dir_from_settings(settings) if settings is not None else _fallback_failure_dir()
+    timestamp = datetime.utcnow().strftime("%Y%m%dT%H%M%SZ")
+    command_label = (command or "command").replace("_", "-")
+    target_dir = base_dir / f"{timestamp}_{command_label}"
+    target_dir.mkdir(parents=True, exist_ok=False)
+
+    (target_dir / "result.json").write_text(
+        json.dumps(result_payload, ensure_ascii=False, indent=2, sort_keys=True),
+        encoding="utf-8",
+    )
+    (target_dir / "stderr.txt").write_text(stderr_text, encoding="utf-8")
+    (target_dir / "exit.txt").write_text(f"{exit_code}\n", encoding="utf-8")
+
+    for source_name, payload in (failed_sources or {}).items():
+        context_payload = payload.get("failure_context")
+        if context_payload:
+            context_path = target_dir / f"{source_name}.context.json"
+            context_path.write_text(
+                json.dumps(context_payload, ensure_ascii=False, indent=2, sort_keys=True),
+                encoding="utf-8",
+            )
+
+    return target_dir
+
+
+def _build_failed_sources_payload(results: dict[str, object]) -> dict[str, dict]:
+    failed_sources: dict[str, dict] = {}
+    for source_name, result in results.items():
+        if result.status == "completed":
+            continue
+        payload = _build_source_result_payload(result)
+        if getattr(result, "failure_context", None):
+            payload["failure_context"] = result.failure_context
+        failed_sources[source_name] = payload
+    return failed_sources
+
+
+def _build_failure_stderr_text(command: str, failed_sources: dict[str, dict]) -> str:
+    lines = [f"{command} completed with failures."]
+    for source_name, payload in failed_sources.items():
+        lines.append(f"[{source_name}] {payload.get('error') or 'unknown error'}")
+    return "\n".join(lines) + "\n"
 
 
 def _configure_logging() -> None:
@@ -91,6 +155,7 @@ def build_parser() -> argparse.ArgumentParser:
 def main() -> None:
     _configure_logging()
     args = build_parser().parse_args()
+    settings = None
     try:
         settings = load_settings()
         if getattr(args, "capture_date", None):
@@ -113,11 +178,7 @@ def main() -> None:
 
         if args.command == "run-all":
             run_result = run_all_sources(settings, export_after_run=not args.skip_export)
-            failed_sources = {
-                source_name: _build_source_result_payload(result)
-                for source_name, result in run_result.results.items()
-                if result.status != "completed"
-            }
+            failed_sources = _build_failed_sources_payload(run_result.results)
             payload = {
                 "status": "completed_with_failures" if failed_sources else "completed",
                 "command": args.command,
@@ -131,8 +192,18 @@ def main() -> None:
                     for source_name, result in run_result.results.items()
                 },
             }
+            if run_result.xlsx_path is not None:
+                payload["xlsx_path"] = str(run_result.xlsx_path)
             if failed_sources:
                 payload["failed_sources"] = failed_sources
+                _write_failure_artifacts(
+                    settings,
+                    command=args.command,
+                    result_payload=payload,
+                    stderr_text=_build_failure_stderr_text(args.command, failed_sources),
+                    exit_code=0,
+                    failed_sources=failed_sources,
+                )
             _emit_json(payload)
             return
 
@@ -188,17 +259,27 @@ def main() -> None:
 
         raise SystemExit(f"Unsupported command: {args.command}")
     except Exception as exc:
-        sys.stderr.write(
+        failure_payload = {
+            "status": "failed",
+            "command": getattr(args, "command", None),
+            "error": str(exc),
+        }
+        stderr_text = (
             json.dumps(
-                {
-                    "status": "failed",
-                    "command": getattr(args, "command", None),
-                    "error": str(exc),
-                },
+                failure_payload,
                 ensure_ascii=True,
             )
             + "\n"
+            + traceback.format_exc()
         )
+        _write_failure_artifacts(
+            settings,
+            command=getattr(args, "command", None),
+            result_payload=failure_payload,
+            stderr_text=stderr_text,
+            exit_code=1,
+        )
+        sys.stderr.write(stderr_text)
         sys.stderr.flush()
         raise
 

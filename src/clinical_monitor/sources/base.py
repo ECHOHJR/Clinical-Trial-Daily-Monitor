@@ -55,8 +55,10 @@ class BaseSource(ABC):
 
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
+        self._failure_context: dict[str, object] = {}
 
     def fetch(self) -> tuple[list[NormalizedRecord], list[RawPayload]]:
+        self.clear_failure_context()
         records = list(self.fetch_records())
         payloads = [self._build_payload(record) for record in records]
         return records, payloads
@@ -106,6 +108,18 @@ class BaseSource(ABC):
 
     def get_fetch_metrics(self) -> dict[str, float | int]:
         return {}
+
+    def clear_failure_context(self) -> None:
+        self._failure_context = {}
+
+    def remember_failure_context(self, **context: object) -> None:
+        self._failure_context = {
+            **getattr(self, "_failure_context", {}),
+            **{key: value for key, value in context.items() if value is not None},
+        }
+
+    def get_failure_context(self) -> dict[str, object]:
+        return dict(getattr(self, "_failure_context", {}))
 
     @contextmanager
     def adaptive_throttle(self) -> Iterator[None]:

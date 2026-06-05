@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections import Counter
 from copy import copy
+import logging
 from pathlib import Path
 from typing import Iterable
 
@@ -11,6 +12,9 @@ from openpyxl.styles import PatternFill
 from clinical_monitor.models import NormalizedRecord
 from clinical_monitor.exporters.csv_exporter import EXPORT_FIELDNAMES, _build_export_payload
 from clinical_monitor.sources.base import ALL_SOURCE_NAMES
+
+
+logger = logging.getLogger(__name__)
 
 
 SOURCE_ROW_FILLS = {
@@ -68,7 +72,7 @@ def export_records_to_xlsx(
     report_date: str,
     *,
     title_translations: dict[str, str | None] | None = None,
-) -> None:
+) -> Path:
     record_list = list(records)
     target_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -94,7 +98,31 @@ def export_records_to_xlsx(
     _apply_source_row_fills(records_sheet)
     _apply_gastrointestinal_oncology_bold(records_sheet)
 
-    workbook.save(target_path)
+    try:
+        workbook.save(target_path)
+        return target_path
+    except PermissionError:
+        fallback_path = _next_available_export_path(target_path)
+        workbook.save(fallback_path)
+        logger.warning(
+            "Export target is in use, wrote XLSX to %s instead of %s.",
+            fallback_path,
+            target_path,
+        )
+        return fallback_path
+
+
+def _next_available_export_path(target_path: Path) -> Path:
+    stem = target_path.stem
+    suffix = target_path.suffix
+    parent = target_path.parent
+
+    for index in range(1, 1000):
+        candidate = parent / f"{stem}({index}){suffix}"
+        if not candidate.exists():
+            return candidate
+
+    raise RuntimeError(f"Unable to find an available fallback export path for {target_path}")
 
 
 def _apply_summary_source_fills(summary_sheet) -> None:

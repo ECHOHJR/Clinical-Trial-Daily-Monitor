@@ -56,11 +56,13 @@ class NMPAApprovalSource(BaseSource):
         self._reset_fetch_metrics()
 
     def fetch_records(self) -> Iterable[NormalizedRecord]:
+        self.clear_failure_context()
         self._reset_fetch_metrics()
         with self._open_driver() as driver:
             yield from self._iter_records(driver)
 
     def fetch_with_driver(self, driver) -> tuple[list[NormalizedRecord], list]:
+        self.clear_failure_context()
         self._reset_fetch_metrics()
         records = list(self._iter_records(driver))
         payloads = [self._build_payload(record) for record in records]
@@ -180,6 +182,14 @@ class NMPAApprovalSource(BaseSource):
                     "%s：浏览器启动失败。%s",
                     self._display_name(),
                     self._describe_driver_init_error(exc),
+                )
+                self.remember_failure_context(
+                    stage="driver_init",
+                    browser_executable_path=str(browser_executable_path) if browser_executable_path else None,
+                    browser_version_main=version_main,
+                    profile_dir=str(profile_dir),
+                    error=str(exc),
+                    error_description=self._describe_driver_init_error(exc),
                 )
                 run_cleanup_steps(
                     self.source_name,
@@ -313,6 +323,15 @@ class NMPAApprovalSource(BaseSource):
                 )
                 return driver
             except session_not_created_exception as exc:
+                self.remember_failure_context(
+                    stage="driver_create",
+                    attempt=attempt,
+                    browser_executable_path=str(browser_executable_path) if browser_executable_path else None,
+                    browser_version_main=requested_version,
+                    profile_dir=str(profile_dir),
+                    error=str(exc),
+                    error_description=self._describe_driver_init_error(exc),
+                )
                 self._cleanup_failed_driver_attempt(profile_dir, attempt, exc)
                 fallback_version = self._resolve_fallback_browser_major_version(
                     str(exc),
@@ -340,6 +359,15 @@ class NMPAApprovalSource(BaseSource):
                     )
                 last_error = exc
             except OSError as exc:
+                self.remember_failure_context(
+                    stage="driver_create",
+                    attempt=attempt,
+                    browser_executable_path=str(browser_executable_path) if browser_executable_path else None,
+                    browser_version_main=requested_version,
+                    profile_dir=str(profile_dir),
+                    error=str(exc),
+                    error_description=self._describe_driver_init_error(exc),
+                )
                 logger.warning(
                     "%s：浏览器启动尝试 %d/%d 失败，启动时遇到网络或系统问题，正在重试。%s",
                     self._display_name(),
@@ -525,6 +553,12 @@ class NMPAApprovalSource(BaseSource):
         self._wait_for_page_ready(driver)
         html = driver.page_source
         if self._looks_like_block_page(html):
+            self.remember_failure_context(
+                stage="page_load",
+                url=url,
+                error="NMPA page access is blocked by an anti-bot challenge.",
+                page_html=html[:20000],
+            )
             raise RuntimeError(
                 "NMPA page access is blocked by an anti-bot challenge even with "
                 "undetected-chromedriver."

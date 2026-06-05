@@ -15,6 +15,7 @@ from clinical_monitor.config.filter_patterns import (
     EQUIVALENCE_TRIAL_PATTERN,
     PHARMA_SPONSOR_INCLUDE_PATTERN,
     PHARMA_SPONSOR_EXCLUDE_PATTERN,
+    TRADITIONAL_CHINESE_MEDICINE_PATTERN,
 )
 
 # Use __file__ to anchor paths relative to the project root, so the app
@@ -104,9 +105,8 @@ def _resolve_nmpa_browser_executable_path() -> Path | None:
 @dataclass(frozen=True)
 class Settings:
     environment: str = "development"
-    db_path: Path = _PROJECT_ROOT / "_local" / "clinical_monitor.db"
-    export_dir: Path = _PROJECT_ROOT / "_local" / "exports"
-    raw_dir: Path = _PROJECT_ROOT / "_local" / "raw"
+    db_path: Path = _PROJECT_ROOT / "data" / "db" / "clinical_monitor.db"
+    export_dir: Path = _PROJECT_ROOT / "data" / "exports"
     translation_cache_path: Path = _PROJECT_ROOT / "_local" / "title_translation_cache.json"
     request_timeout: int = 30
     request_delay: float = 0.2
@@ -140,7 +140,9 @@ class Settings:
     oncology_keyword_pattern: str | None = ONCOLOGY_KEYWORD_PATTERN
     export_pharma_sponsor_only: bool = True
     export_exclude_equivalence_trials: bool = True
+    export_exclude_traditional_chinese_medicine: bool = True
     equivalence_trial_pattern: str | None = EQUIVALENCE_TRIAL_PATTERN
+    traditional_chinese_medicine_pattern: str | None = TRADITIONAL_CHINESE_MEDICINE_PATTERN
     pharma_sponsor_include_pattern: str | None = PHARMA_SPONSOR_INCLUDE_PATTERN
     pharma_sponsor_exclude_pattern: str | None = PHARMA_SPONSOR_EXCLUDE_PATTERN
 
@@ -217,9 +219,8 @@ def load_settings() -> Settings:
     request_delay = float(os.getenv("CLINICAL_MONITOR_REQUEST_DELAY", "0.2"))
     return Settings(
         environment=os.getenv("CLINICAL_MONITOR_ENV", "development"),
-        db_path=Path(os.getenv("CLINICAL_MONITOR_DB_PATH", str(_PROJECT_ROOT / "_local" / "clinical_monitor.db"))),
-        export_dir=Path(os.getenv("CLINICAL_MONITOR_EXPORT_DIR", str(_PROJECT_ROOT / "_local" / "exports"))),
-        raw_dir=Path(os.getenv("CLINICAL_MONITOR_RAW_DIR", str(_PROJECT_ROOT / "_local" / "raw"))),
+        db_path=Path(os.getenv("CLINICAL_MONITOR_DB_PATH", str(_PROJECT_ROOT / "data" / "db" / "clinical_monitor.db"))),
+        export_dir=Path(os.getenv("CLINICAL_MONITOR_EXPORT_DIR", str(_PROJECT_ROOT / "data" / "exports"))),
         translation_cache_path=Path(
             os.getenv(
                 "CLINICAL_MONITOR_TRANSLATION_CACHE_PATH",
@@ -259,9 +260,17 @@ def load_settings() -> Settings:
             "CLINICAL_MONITOR_EXPORT_EXCLUDE_EQUIVALENCE_TRIALS",
             True,
         ),
+        export_exclude_traditional_chinese_medicine=_get_bool(
+            "CLINICAL_MONITOR_EXPORT_EXCLUDE_TRADITIONAL_CHINESE_MEDICINE",
+            True,
+        ),
         equivalence_trial_pattern=_get_optional_str(
             "CLINICAL_MONITOR_EQUIVALENCE_TRIAL_PATTERN",
             EQUIVALENCE_TRIAL_PATTERN,
+        ),
+        traditional_chinese_medicine_pattern=_get_optional_str(
+            "CLINICAL_MONITOR_TRADITIONAL_CHINESE_MEDICINE_PATTERN",
+            TRADITIONAL_CHINESE_MEDICINE_PATTERN,
         ),
         pharma_sponsor_include_pattern=_get_optional_str(
             "CLINICAL_MONITOR_PHARMA_SPONSOR_INCLUDE_PATTERN",

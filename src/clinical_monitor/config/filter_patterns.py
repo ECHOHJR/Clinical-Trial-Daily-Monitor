@@ -19,6 +19,12 @@ EQUIVALENCE_TRIAL_PATTERN = (
     r"therapeutic equivalence|equivalence study|be study|pk equivalence"
 )
 
+# Traditional Chinese medicine pattern — excludes TCM/herbal programs.
+TRADITIONAL_CHINESE_MEDICINE_PATTERN = (
+    r"中药|中成药|中医|中医药|汤剂|方剂|颗粒剂|丸剂|散剂|针灸|草药|藏药|蒙药|苗药|"
+    r"herbal|botanical|traditional chinese medicine|tcm"
+)
+
 # Pharma sponsor include — keeps only pharma/biotech organizations.
 PHARMA_SPONSOR_INCLUDE_PATTERN = (
     r"pharma|pharmaceutical|pharmaceuticals|therapeutics|biotech|bio|biosciences|"
