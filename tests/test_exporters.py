@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 from datetime import date
+from pathlib import Path
+import pytest
 
 import httpx
+from openpyxl import Workbook
 from openpyxl import load_workbook
 
 from clinical_monitor.config import Settings
@@ -203,6 +206,54 @@ def test_export_daily_report_keeps_only_oncology_related_records_by_default(tmp_
     assert "晚期实体瘤" in csv_text
 
 
+def test_export_daily_report_excludes_traditional_chinese_medicine_by_default(tmp_path, monkeypatch) -> None:
+    db_path = tmp_path / "clinical_monitor.db"
+    export_dir = tmp_path / "exports"
+    settings = Settings(
+        db_path=db_path,
+        export_dir=export_dir,
+        nmpa_acceptance_filter=None,
+        export_oncology_only=False,
+        export_pharma_sponsor_only=False,
+        export_exclude_equivalence_trials=False,
+    )
+    monkeypatch.setattr("clinical_monitor.exporters.csv_exporter.translate_registry_title", lambda record: None)
+    database = Database(db_path)
+    database.initialize()
+    database.upsert_records(
+        [
+            NormalizedRecord(
+                source="clinicaltrials_gov",
+                source_record_id="NCT00000011",
+                registry_number="NCT00000011",
+                title="Study of herbal formula in solid tumors",
+                drug="中药复方颗粒",
+                indication="晚期实体瘤",
+                sponsor="Sponsor A",
+                first_published_date=date(2026, 5, 12),
+            ),
+            NormalizedRecord(
+                source="clinicaltrials_gov",
+                source_record_id="NCT00000012",
+                registry_number="NCT00000012",
+                title="Study of targeted therapy in solid tumors",
+                drug="Targeted Drug",
+                indication="晚期实体瘤",
+                sponsor="Sponsor B",
+                first_published_date=date(2026, 5, 12),
+            ),
+        ]
+    )
+
+    report = export_daily_report(settings, date(2026, 5, 12), include_csv=True)
+
+    assert report.record_count == 1
+    csv_text = report.csv_path.read_text(encoding="utf-8")
+    assert "NCT00000011" not in csv_text
+    assert "中药复方颗粒" not in csv_text
+    assert "NCT00000012" in csv_text
+
+
 def test_summarize_daily_report_returns_per_source_captured_and_exported_counts(tmp_path) -> None:
     db_path = tmp_path / "clinical_monitor.db"
     export_dir = tmp_path / "exports"
@@ -284,6 +335,39 @@ def test_export_records_to_xlsx_does_not_bold_neuroblastoma_false_positive(tmp_p
 
     assert records_sheet["D2"].value == "NCT00000021"
     assert records_sheet["D2"].font.bold is False
+
+
+def test_export_records_to_xlsx_saves_to_numbered_name_when_target_is_locked(tmp_path, monkeypatch, caplog) -> None:
+    target_path = tmp_path / "daily_records_2026-06-05.xlsx"
+    fallback_path = tmp_path / "daily_records_2026-06-05(1).xlsx"
+    original_save = Workbook.save
+
+    def flaky_save(self, filename):
+        path = Path(filename)
+        if path == target_path:
+            raise PermissionError(13, "Permission denied", str(filename))
+        return original_save(self, filename)
+
+    monkeypatch.setattr("clinical_monitor.exporters.xlsx_exporter.Workbook.save", flaky_save)
+
+    with caplog.at_level("WARNING"):
+        actual_path = export_records_to_xlsx(
+            [
+                NormalizedRecord(
+                    source="clinicaltrials_gov",
+                    source_record_id="NCT00000031",
+                    registry_number="NCT00000031",
+                    title="Locked export case",
+                    sponsor="Sponsor A",
+                )
+            ],
+            target_path,
+            "2026-06-05",
+        )
+
+    assert actual_path == fallback_path
+    assert fallback_path.exists()
+    assert "Export target is in use" in caplog.text
 
 
 def test_export_daily_report_keeps_only_pharma_sponsors_by_default(tmp_path, monkeypatch) -> None:

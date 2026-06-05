@@ -49,7 +49,7 @@ if errorlevel 1 goto :fail
 
 echo.
 echo [2/3] Running monitor for %REPORT_DATE%. This may take several minutes...
-%VENV_PYTHON% scripts\run_cli.py run-all --date %REPORT_DATE% > "%RUN_ALL_JSON%"
+%VENV_PYTHON% scripts\run_cli.py run-all --date %REPORT_DATE% --skip-export > "%RUN_ALL_JSON%"
 set "RUN_ALL_EXIT=%ERRORLEVEL%"
 type "%RUN_ALL_JSON%"
 if not "%RUN_ALL_EXIT%"=="0" goto :fail
@@ -90,7 +90,12 @@ if errorlevel 1 goto :fail
 echo.
 echo ============================================================
 echo   Finished. Output files:
-echo   _local\exports\daily_records_%REPORT_DATE%.xlsx
+powershell -NoProfile -Command ^
+  "$exportLines = @(Get-Content '%EXPORT_JSON%' | Where-Object { $_.Trim() -ne '' });" ^
+  "$export = $null;" ^
+  "for ($i = $exportLines.Count - 1; $i -ge 0; $i--) { try { $export = $exportLines[$i] | ConvertFrom-Json; break } catch {} }" ^
+  "if ($null -eq $export -or [string]::IsNullOrWhiteSpace($export.xlsx_path)) { throw 'EXPORT_JSON does not contain xlsx_path.' }" ^
+  "Write-Host ('  ' + $export.xlsx_path)"
 echo ============================================================
 if exist "%RUN_ALL_JSON%" del "%RUN_ALL_JSON%"
 if exist "%EXPORT_JSON%" del "%EXPORT_JSON%"

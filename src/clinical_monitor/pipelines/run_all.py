@@ -5,6 +5,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from datetime import date
 from datetime import datetime
+from pathlib import Path
 from time import perf_counter
 
 from clinical_monitor.config import Settings
@@ -22,6 +23,7 @@ class SourceRunResult:
     new_count: int = 0
     failed_count: int = 0
     error: str | None = None
+    failure_context: dict[str, object] = field(default_factory=dict)
     fetch_seconds: float = 0.0
     write_seconds: float = 0.0
     total_seconds: float = 0.0
@@ -33,6 +35,7 @@ class RunAllResult:
     results: dict[str, SourceRunResult]
     report_date: date
     export_performed: bool
+    xlsx_path: Path | None = None
     translation_seconds: float = 0.0
     export_seconds: float = 0.0
     total_seconds: float = 0.0
@@ -147,9 +150,11 @@ def run_all_sources(
     report_date = settings.capture_end_date or settings.capture_start_date or date.today()
     export_seconds = 0.0
     translation_seconds = 0.0
+    xlsx_path: Path | None = None
     if export_after_run:
         export_started_at = perf_counter()
         export_result = export_daily_report(settings, report_date)
+        xlsx_path = getattr(export_result, "xlsx_path", None)
         translation_seconds = export_result.translation_seconds
         export_seconds = _round_seconds(perf_counter() - export_started_at)
 
@@ -157,6 +162,7 @@ def run_all_sources(
         results=results,
         report_date=report_date,
         export_performed=export_after_run,
+        xlsx_path=xlsx_path,
         translation_seconds=translation_seconds,
         export_seconds=export_seconds,
         total_seconds=_round_seconds(perf_counter() - total_started_at),
@@ -265,6 +271,7 @@ def _run_source(
             status="failed",
             failed_count=1,
             error=str(exc),
+            failure_context=source.get_failure_context(),
             fetch_seconds=fetch_seconds,
             write_seconds=write_seconds,
             total_seconds=_round_seconds(now - total_started_at),

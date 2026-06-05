@@ -136,7 +136,10 @@ def test_run_all_sources_continues_after_single_source_failure(tmp_path, monkeyp
         "clinical_monitor.pipelines.run_all.export_daily_report",
         lambda configured_settings, report_date: (
             exported_dates.append(report_date),
-            SimpleNamespace(translation_seconds=0.0),
+            SimpleNamespace(
+                translation_seconds=0.0,
+                xlsx_path=tmp_path / "exports" / "daily_records_2026-05-13.xlsx",
+            ),
         )[1],
     )
 
@@ -155,6 +158,7 @@ def test_run_all_sources_continues_after_single_source_failure(tmp_path, monkeyp
     assert results["eu_ctis"].total_seconds >= 0
     assert exported_dates == [date(2026, 5, 13)]
     assert run_result.export_performed is True
+    assert run_result.xlsx_path == tmp_path / "exports" / "daily_records_2026-05-13.xlsx"
     assert run_result.report_date == date(2026, 5, 13)
     assert run_result.export_seconds >= 0
     assert run_result.translation_seconds == 0.0

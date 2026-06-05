@@ -46,8 +46,10 @@ Clinical Trial Daily Monitor 是一个 Python 项目，用于跟踪全球及中�
 - `scripts/run_cli.py`：本地运行使用的命令行入口
 - `config/`：示例配置和过滤规则
 - `tests/`：自动化测试
-- `_local/`：默认本地运行产物目录，包括 SQLite 数据、原始抓取、导出结果和翻译缓存
-- `data/`：仓库内保留的示例或历史数据目录，不再作为默认运行输出目录
+- `_local/`：默认本地运行产物目录，包括翻译缓存和其他本机运行态文件
+- `data/db/clinical_monitor.db`：默认 SQLite 数据库位置
+- `data/exports/`：默认 Excel 导出目录
+- `data/`：仓库内保留的示例或历史数据目录，其中 `data/exports/` 默认用于日报导出
 
 ## 安装
 
@@ -266,7 +268,6 @@ ERROR: file:///C:/Users/<your-user> does not appear to be a Python project: neit
 
 - `CLINICAL_MONITOR_DB_PATH`：SQLite 数据库路径
 - `CLINICAL_MONITOR_EXPORT_DIR`：XLSX 等导出目录
-- `CLINICAL_MONITOR_RAW_DIR`：原始抓取内容的保存目录
 - `CLINICAL_MONITOR_REQUEST_DELAY`：全局请求间隔
 - `CLINICAL_MONITOR_EXPORT_TRANSLATE_TITLES`：是否启用标题翻译缓存
 - `CLINICAL_MONITOR_ENABLE_NMPA_APPROVAL`：是否启用 NMPA 批准公告抓取
@@ -323,14 +324,17 @@ python scripts/run_cli.py export-daily --date 2026-05-11
 
 ## 输出文件
 
-默认情况下，项目会在 `_local/` 目录下写入本地运行文件。这个目录专门用于保存运行态数据，默认已加入版本控制忽略规则：
+默认情况下，项目会把数据库和日报导出文件写入 `data/`，并把翻译缓存等本机运行态文件写入 `_local/`。这些目录都用于保存运行态数据，其中 `_local/` 默认已加入版本控制忽略规则：
 
-- `_local/clinical_monitor.db`：SQLite 数据库
-- `_local/raw/`：可选的原始抓取内容
-- `_local/exports/`：每日 XLSX 导出结果
+- `data/db/clinical_monitor.db`：SQLite 数据库
+- `data/exports/`：每日 XLSX 导出结果
 - `_local/title_translation_cache.json`：标题翻译本地缓存
 
-这样做是为了把运行态文件和仓库内容彻底分开，避免把数据库、导出文件、缓存或临时诊断输出误提交进 Git。日常使用时，除非你有非常明确的协作需要，一般不应提交 `_local/` 下的文件。
+当 `run-all` 或其他 CLI 命令发生失败时，程序现在会把失败留痕写入 `_local/failures/`。默认至少包含本次运行的结果 JSON、错误输出文本、退出码文本；对部分数据源还会额外保留最小失败上下文，例如 NMPA 的失败阶段、目标 URL 或页面片段。
+
+当前原始 payload 默认保存在数据库的 `raw_payloads` 表中，不会默认生成单独的 `raw` 文件夹。
+
+这样做是为了把正式数据和导出结果集中放到 `data/`，同时把更偏本机、临时性的运行态文件留在 `_local/`。日常使用时，除非你有非常明确的协作需要，一般不应提交这些运行态文件。
 
 ## 过滤与导出行为
 
@@ -338,6 +342,7 @@ python scripts/run_cli.py export-daily --date 2026-05-11
 - 默认只导出肿瘤相关记录，可通过 `CLINICAL_MONITOR_EXPORT_ONCOLOGY_ONLY=false` 关闭。
 - 默认只保留药企申办方记录，可通过 `CLINICAL_MONITOR_EXPORT_PHARMA_SPONSOR_ONLY=false` 关闭。
 - 默认排除等效性试验，可通过 `CLINICAL_MONITOR_EXPORT_EXCLUDE_EQUIVALENCE_TRIALS=false` 关闭。
+- 默认排除中药/中成药/TCM 相关记录，可通过 `CLINICAL_MONITOR_EXPORT_EXCLUDE_TRADITIONAL_CHINESE_MEDICINE=false` 关闭。
 - 对英文标题来源，可在 `CLINICAL_MONITOR_EXPORT_TRANSLATE_TITLES=true` 时生成 `title_zh_cn` 字段并使用本地翻译缓存。
 
 ## 浏览器相关数据源

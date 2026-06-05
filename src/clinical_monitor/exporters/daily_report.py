@@ -81,13 +81,13 @@ def export_daily_report(
     translation_seconds = round(perf_counter() - translation_started_at, 3)
 
     csv_path = settings.export_dir / f"daily_records_{target_date.isoformat()}.csv"
-    xlsx_path = settings.export_dir / f"daily_records_{target_date.isoformat()}.xlsx"
+    target_xlsx_path = settings.export_dir / f"daily_records_{target_date.isoformat()}.xlsx"
 
     if include_csv:
         export_records_to_csv(records, csv_path, title_translations=title_translations)
-    export_records_to_xlsx(
+    xlsx_path = export_records_to_xlsx(
         records,
-        xlsx_path,
+        target_xlsx_path,
         target_date.isoformat(),
         title_translations=title_translations,
     )
@@ -147,6 +147,14 @@ def _filter_report_records(
         if settings.export_exclude_equivalence_trials and settings.equivalence_trial_pattern
         else None
     )
+    traditional_chinese_medicine_pattern = (
+        re.compile(settings.traditional_chinese_medicine_pattern, re.IGNORECASE)
+        if (
+            settings.export_exclude_traditional_chinese_medicine
+            and settings.traditional_chinese_medicine_pattern
+        )
+        else None
+    )
     pharma_sponsor_exclude_pattern = (
         re.compile(settings.pharma_sponsor_exclude_pattern, re.IGNORECASE)
         if settings.export_pharma_sponsor_only and settings.pharma_sponsor_exclude_pattern
@@ -176,6 +184,12 @@ def _filter_report_records(
             equivalence_pattern is not None
             and record.source in SPONSOR_FILTER_SOURCES
             and _matches_equivalence_filter(record, equivalence_pattern)
+        ):
+            continue
+
+        if (
+            traditional_chinese_medicine_pattern is not None
+            and _matches_traditional_chinese_medicine_filter(record, traditional_chinese_medicine_pattern)
         ):
             continue
 
@@ -227,6 +241,25 @@ def _matches_equivalence_filter(record: NormalizedRecord, equivalence_pattern: r
         if value
     )
     return bool(equivalence_pattern.search(searchable_text))
+
+
+def _matches_traditional_chinese_medicine_filter(
+    record: NormalizedRecord,
+    traditional_chinese_medicine_pattern: re.Pattern[str],
+) -> bool:
+    searchable_text = "\n".join(
+        value
+        for value in (
+            record.title,
+            record.drug,
+            record.indication,
+            record.protocol_summary,
+            record.primary_endpoint,
+            record.secondary_endpoint,
+        )
+        if value
+    )
+    return bool(traditional_chinese_medicine_pattern.search(searchable_text))
 
 
 def _passes_sponsor_exclusion_filter(
