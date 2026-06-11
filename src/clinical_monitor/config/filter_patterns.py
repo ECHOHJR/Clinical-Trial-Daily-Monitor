@@ -29,9 +29,12 @@ TRADITIONAL_CHINESE_MEDICINE_PATTERN = (
 PHARMA_SPONSOR_INCLUDE_PATTERN = (
     r"pharma|pharmaceutical|pharmaceuticals|therapeutics|biotech|bio|biosciences|"
     r"biologics|biomedical|bioengineering|cell|gene|genomics|lifescience|life science|"
-    r"inc\.?|corp\.?|corporation|company|\bco\.?\b|limited|ltd\.?|llc|llp|gmbh|\bag\b|\bsa\b|sas|\bbv\b|\bnv\b|plc|"
-    r"ҩ|药业|制药|医药|生物|生物医药|生物技术|细胞|基因|"
-    r"药物|技术有限公司|医药有限公司|药业有限公司|制药有限公司|投资|有限责任公司|股份有限公司"
+    r"(?<![A-Za-z])inc\.?(?![A-Za-z])|(?<![A-Za-z])corp\.?(?![A-Za-z])|corporation|company|\bco\.?\b|limited|"
+    r"(?<![A-Za-z])ltd\.?(?![A-Za-z])|(?<![A-Za-z])llc(?![A-Za-z])|(?<![A-Za-z])llp(?![A-Za-z])|gmbh|"
+    r"(?<![A-Za-z])ag(?![A-Za-z])|(?<![A-Za-z])s\.?a\.?(?![A-Za-z])|(?<![A-Za-z])sas(?![A-Za-z])|"
+    r"(?<![A-Za-z])bv(?![A-Za-z])|(?<![A-Za-z])nv(?![A-Za-z])|(?<![A-Za-z])plc(?![A-Za-z])|"
+    r"ҩ|药业|制药|医药|生物|生物医药|生物技术|细胞|基因|新药|研发|"
+    r"药物|技术有限公司|研发有限公司|医药有限公司|药业有限公司|制药有限公司|有限公司|投资|有限责任公司|股份有限公司"
 )
 
 # Pharma sponsor exclude — removes academic/hospital/non-profit sponsors.

@@ -85,6 +85,31 @@ def test_default_sponsor_exclusion_keeps_pharma_company_sponsor() -> None:
         exclude_pattern,
         include_pattern,
     )
+    assert _passes_sponsor_exclusion_filter(
+        _build_record("北京加科思新药研发有限公司"),
+        exclude_pattern,
+        include_pattern,
+    )
+    assert _passes_sponsor_exclusion_filter(
+        _build_record("上海某创新研发有限公司"),
+        exclude_pattern,
+        include_pattern,
+    )
+    assert _passes_sponsor_exclusion_filter(
+        _build_record("Pfizer Inc."),
+        exclude_pattern,
+        include_pattern,
+    )
+    assert _passes_sponsor_exclusion_filter(
+        _build_record("Sanofi SA"),
+        exclude_pattern,
+        include_pattern,
+    )
+    assert _passes_sponsor_exclusion_filter(
+        _build_record("Novartis AG"),
+        exclude_pattern,
+        include_pattern,
+    )
 
 
 def test_default_sponsor_exclusion_filters_non_pharma_company_and_public_institution_sponsors() -> None:
@@ -104,6 +129,11 @@ def test_default_sponsor_exclusion_filters_non_pharma_company_and_public_institu
     )
     assert not _passes_sponsor_exclusion_filter(
         _build_record("Fondazione IRCCS Policlinico San Matteo di Pavia"),
+        exclude_pattern,
+        include_pattern,
+    )
+    assert not _passes_sponsor_exclusion_filter(
+        _build_record("MSPU des 3 Provinces"),
         exclude_pattern,
         include_pattern,
     )
