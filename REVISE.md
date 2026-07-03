@@ -4,7 +4,7 @@
 
 ## 2026-06-03
 
-### 修改概览
+### 2026-07-03 修改概览
 
 - 调整 NMPA 抓取相关逻辑，重点处理浏览器清理、启动失败提示、驱动版本兼容和 run-all 生命周期一致性。
 - 收敛 CLI 输出，减少终端里的技术噪声。
@@ -16,7 +16,40 @@
 - 修复了 Windows 下通过 Playwright 运行时动态取 Chromium 路径时，偶发触发的 GBK 解码线程报错；改为静态解析 Playwright 浏览器安装信息。
 - 继续收紧 NMPA 相关子进程调用的解码方式后，Windows 下的 `UnicodeDecodeError` 也未再复现。
 
-### 具体修改
+### 2026-07-03 具体修改
+
+#### 0. ChiCTR 临时隐藏与结论记录
+
+涉及文件：
+
+- src/clinical_monitor/sources/base.py
+- src/clinical_monitor/exporters/daily_report.py
+- REVISE.md
+
+修改内容：
+
+- 临时将 ChiCTR 从当前启用 source registry 中移除，不再参与 `run-all` 和 `run-source`。
+- 临时将 ChiCTR 从每日汇总与日报导出的可见 source 列表中移除，避免历史库中的 ChiCTR 记录继续出现在 `Source summary` 与导出统计里。
+- 补记本轮针对 ChiCTR 的排查结论，包括 failure artifact 里的页面标题、HTML 片段与 WAF 特征。
+
+修改原因：
+
+- 当前用户机器与当前站点风控状态下，ChiCTR 的自动抓取稳定性不足，失败在运行层面会表现为两类可来回切换的现象：
+  - 首页返回阿里云 WAF 滑动验证页；
+  - 首页直接返回 405。
+- 为避免它持续污染日常 `run-all`、`Source summary` 和日报统计，先将其从当前启用与可见路径中隐藏，保留代码与测试，待后续单独恢复。
+
+关键结论：
+
+- ChiCTR 站点目前不能稳定复用 China Drug Trials 那套 Playwright 浏览器上下文策略；实测会在正常页、滑动验证页、WAF 中间页和 405 之间漂移。
+- Selenium + undetected-chromedriver 方案虽然偶尔可成功，但在当前环境下仍会不稳定命中：
+  - `ChiCTR page did not contain expected marker: https://www.chictr.org.cn/searchproj.html`
+  - `ChiCTR page request failed with status 405: https://www.chictr.org.cn/searchproj.html`
+- 最新 failure artifact 已证实：首页异常页 HTML 中出现 `aliyun_waf_aa` / `aliyun_waf_bb`，并伴随“滑动验证页面”标题，说明站点风控已介入，而不是单纯解析失败。
+
+当前处理：
+
+- 先隐藏 ChiCTR，避免影响主流程；后续若继续恢复，应优先围绕浏览器会话预热、验证页识别、以及是否需要半自动人工介入再做独立实验。
 
 #### 1. NMPA 浏览器清理与启动稳定性
 
@@ -248,6 +281,93 @@
 ---
 
 后续可按下面格式继续追加：
+
+## 2026-07-03
+
+### 修改概览
+
+- 将 ChiCTR 从 Playwright 抓取切换为 Selenium + undetected-chromedriver 抓取，以绕开当前站点对 Playwright 分页/详情访问的 405 拦截。
+- 为 ChiCTR 补充 undetected-chromedriver 冲突清理、驱动创建重试，以及浏览器主版本不匹配时的自动回退重试逻辑。
+- 补充 ChiCTR 对应测试，并验证通过。
+
+### 具体修改
+
+#### 1. ChiCTR 浏览器抓取路径调整
+
+涉及文件：
+
+- src/clinical_monitor/sources/chictr.py
+- tests/test_chictr.py
+
+修改内容：
+
+- 将 ChiCTR 的取页层从 Playwright 改为 Selenium + undetected-chromedriver。
+- 保留当前的列表页和详情页解析逻辑，只替换浏览器启动和页面访问方式。
+
+修改原因：
+
+- 当前用户机器和站点状态下，ChiCTR 首页可访问，但 Playwright 访问分页页或详情页时会稳定触发 405/WAF 拦截。
+
+优势：
+
+- 让 ChiCTR 走更接近真实用户浏览器的抓取路径。
+- 最大程度复用项目中 NMPA 已有的 Selenium/UC 依赖和处理经验。
+
+待观察：
+
+- ChiCTR 后续是否仍会对 Selenium/UC 路径触发新的反爬限制。
+
+#### 2. ChiCTR 驱动冲突与版本兼容处理
+
+涉及文件：
+
+- src/clinical_monitor/sources/chictr.py
+- tests/test_chictr.py
+
+修改内容：
+
+- 启动前主动清理 `undetected_chromedriver.exe` 已知冲突文件。
+- 遇到 `WinError 183` / `FileExistsError` 这类驱动落地冲突时，清理后自动重试。
+- 迁移 NMPA 中已经验证过的浏览器主版本探测与 `SessionNotCreatedException` 版本回退逻辑：当错误信息显示 `ChromeDriver 150` 但本机浏览器是 `148` 时，ChiCTR 会自动切换到 148 再重试。
+
+修改原因：
+
+- 当前用户机器上，ChiCTR Selenium 路径先后暴露出驱动文件冲突和 ChromeDriver/本机浏览器主版本不匹配问题。
+- 这些问题都属于浏览器启动链路问题，适合直接复用 NMPA 已验证有效的处理方式。
+
+优势：
+
+- 减少因 `undetected_chromedriver` 缓存目录残留造成的一次性启动失败。
+- 降低 Chrome 148 / 149 / 150 这类主版本漂移导致的会话创建失败概率。
+- 让 ChiCTR 和 NMPA 在浏览器版本兼容问题上的处理方式保持一致。
+
+待观察：
+
+- 在 `run-all` 并发场景下，ChiCTR 是否还会与 NMPA 争抢同一套 UC 驱动缓存文件。
+
+#### 3. ChiCTR 测试同步
+
+涉及文件：
+
+- tests/test_chictr.py
+
+修改内容：
+
+- 为 ChiCTR 增加文件冲突重试测试。
+- 为 ChiCTR 增加浏览器主版本提取与回退测试。
+- 为 ChiCTR 增加 `SessionNotCreatedException` 后按浏览器主版本回退再启动的测试。
+
+修改原因：
+
+- 这轮 ChiCTR 改动集中在浏览器启动和驱动兼容链路，属于高回归区域，需要测试兜底。
+
+优势：
+
+- 后续继续调整 ChiCTR 驱动策略时，更容易识别回归。
+
+待观察：
+
+- 如果后续继续把 NMPA 更多驱动清理逻辑复用到 ChiCTR，应同步扩充对应测试。
 
 ## YYYY-MM-DD
 

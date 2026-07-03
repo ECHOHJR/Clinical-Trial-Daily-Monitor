@@ -155,6 +155,7 @@ def test_build_source_registry_includes_nmpa_by_default() -> None:
     registry = build_source_registry(Settings())
 
     assert "nmpa_approval" in registry
+    assert "chictr" not in registry
 
 
 def test_build_source_registry_can_disable_nmpa() -> None:

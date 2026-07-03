@@ -120,14 +120,13 @@ def test_export_daily_report_writes_csv_and_xlsx_when_requested(tmp_path, monkey
     assert summary_sheet["B2"].value == 4
     summary_counts = {
         summary_sheet[f"A{row}"].value: summary_sheet[f"B{row}"].value
-        for row in range(5, 12)
+        for row in range(5, 11)
     }
     assert summary_counts == {
         "clinicaltrials_gov": 1,
         "eu_ctis": 0,
         "fda": 1,
         "china_drug_trials": 0,
-        "chictr": 0,
         "cde": 1,
         "nmpa_approval": 1,
     }

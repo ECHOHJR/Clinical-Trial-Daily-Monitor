@@ -19,7 +19,7 @@ Clinical Trial Daily Monitor 是一个 Python 项目，用于跟踪全球及中�
 - China Drug Trials
   - 首页：<https://www.chinadrugtrials.org.cn/index.html>
   - 列表接口：<https://www.chinadrugtrials.org.cn/clinicaltrials.searchlist.dhtml>
-- ChiCTR
+- ChiCTR（当前已临时隐藏，不参与默认 `run-all`、`run-source` 与日报汇总）
   - 列表页：<https://www.chictr.org.cn/searchproj.html>
 - CDE 优先审评公示
   - 公示页：<https://www.cde.org.cn/main/xxgk/listpage/9f9c74c73e0f8f56a8bfbc646055026d>
@@ -170,7 +170,7 @@ python -m playwright install chromium
 
 补充说明：这一步下载的 Chromium 不仅供 CDE 和 China Drug Trials 的 Playwright 路径使用；当未显式指定 NMPA 浏览器路径、且项目目录内也没有浏览器副本时，NMPA 也会优先尝试复用这份已安装的 Chromium，再回退到系统 Chrome 或 Edge。
 
-说明：如果你计划使用 `python scripts/run_cli.py run-all --date YYYY-MM-DD` 抓取默认全部数据源，步骤 4 和步骤 5 都建议视为必做步骤。否则浏览器型数据源（如 CDE、China Drug Trials、NMPA 相关）会在运行中失败，并在结果里显示 failed。
+说明：如果你计划使用 `python scripts/run_cli.py run-all --date YYYY-MM-DD` 抓取当前默认启用的数据源，步骤 4 和步骤 5 都建议视为必做步骤。否则浏览器型数据源（如 CDE、China Drug Trials、NMPA 相关）会在运行中失败，并在结果里显示 failed。
 
 说明：
 
@@ -201,6 +201,8 @@ python -m pytest -q
 ```bash
 python scripts/run_cli.py run-source cde --date 2026-05-08
 ```
+
+说明：ChiCTR 当前已临时从 source registry 中隐藏，因此这里不再提供 `run-source chictr` 的日常验证命令；若后续恢复，会再同步更新本文档。
 
 预期结果示例：`{"status": "completed", "command": "run-source", "source": "cde", "new_count": 9}`（`new_count` 会随当天数据变化）。
 
@@ -306,8 +308,7 @@ flowchart LR
   D --> D1[clinicaltrials_gov]
   D --> D2[eu_ctis]
   D --> D3[fda]
-  D --> D4[chictr]
-  D --> D5[cde]
+  D --> D4[cde]
 ```
 
 说明：这样拆分的目的不是改变抓取语义，而是把最重的 China 浏览器链、NMPA 浏览器链和其他源分开调度，减少启动和页面预热阶段的资源争抢。
@@ -350,12 +351,16 @@ python scripts/run_cli.py export-daily --date 2026-05-11
 部分数据源依赖浏览器自动化或浏览器上下文请求。
 
 - China Drug Trials 和 CDE 可使用 Playwright 支持的请求方式。
+- ChiCTR 当前已临时从默认运行链路中隐藏，不参与 `run-all`、`run-source` 和每日汇总。
+- 隐藏原因：当前站点在本机环境下会在正常页、阿里云 WAF 滑动验证页和 405 之间漂移，尚不满足稳定自动抓取要求。
+- 现有 ChiCTR 代码与测试仍保留在仓库中，待后续恢复稳定策略后再重新接入主流程。
 - NMPA 批准公告抓取使用 Selenium 和 `undetected-chromedriver` 应对目标站点的反爬机制。
 - NMPA 相关抓取默认以可见浏览器模式运行，以降低无头模式被目标站点拦截的概率；如需尝试无头模式，可设置 `CLINICAL_MONITOR_NMPA_HEADLESS=true`。
 - 首次启用 Playwright 时，除了安装 Python 包，还应执行 `python -m playwright install chromium` 下载浏览器运行时；这份 Chromium 在满足条件时也会被 NMPA 复用。
 - NMPA 批准公告抓取依赖可用的 Chromium 内核浏览器；程序会优先按下面顺序寻找浏览器：显式配置的 `CLINICAL_MONITOR_NMPA_BROWSER_EXECUTABLE`、项目目录内的浏览器副本、Playwright 已安装的 Chromium，最后才回退到本机已安装的 Chrome 或 Edge。
 - 如果本机浏览器主版本与自动下载的驱动不匹配，程序会尝试优先读取本地浏览器可执行文件的版本信息；在 Windows 上，这一步会优先读取 exe 自身的版本元数据，避免 `chrome.exe --version` 只唤起现有浏览器会话而拿不到版本号。
 - 当 `CLINICAL_MONITOR_NMPA_MAX_WORKERS=1` 时，NMPA 相关源会复用同一个 shared driver 会话；这样可以减少额外浏览器实例数量，并保持当前较稳定的启动路径。
+- 当前默认启用的 `undetected-chromedriver` 使用场景主要是 NMPA；ChiCTR 虽保留相关代码，但已临时隐藏，不再作为日常并发 source 参与 `run-all`。
 - 某些站点存在临时网络波动、限流或反爬验证，即使依赖安装完整，单次运行也可能失败或需要重试。
 - 可通过 `CLINICAL_MONITOR_CDE_PAGE_WAIT_MS`、`CLINICAL_MONITOR_CHINA_DRUG_TRIALS_PAGE_WAIT_MS` 和 `CLINICAL_MONITOR_NMPA_PAGE_WAIT_SECONDS` 调整页面预热等待时间。
 - 可通过 `CLINICAL_MONITOR_NMPA_BROWSER_CHANNEL`、`CLINICAL_MONITOR_NMPA_BROWSER_EXECUTABLE` 和 `CLINICAL_MONITOR_NMPA_BROWSER_VERSION_MAIN` 覆盖浏览器通道、可执行文件路径和主版本号。

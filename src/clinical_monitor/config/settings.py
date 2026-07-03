@@ -123,6 +123,7 @@ class Settings:
         }
     )
     use_playwright: bool = False
+    chictr_headless: bool = True
     capture_start_date: date | None = None
     capture_end_date: date | None = None
     enable_nmpa_approval: bool = True
@@ -231,6 +232,7 @@ def load_settings() -> Settings:
         request_delay=request_delay,
         source_request_delays=_load_source_request_delays(request_delay),
         use_playwright=_get_bool("CLINICAL_MONITOR_USE_PLAYWRIGHT", False),
+        chictr_headless=_get_bool("CLINICAL_MONITOR_CHICTR_HEADLESS", True),
         enable_nmpa_approval=_get_bool("CLINICAL_MONITOR_ENABLE_NMPA_APPROVAL", True),
         nmpa_browser_channel=_get_optional_str(
             "CLINICAL_MONITOR_NMPA_BROWSER_CHANNEL",

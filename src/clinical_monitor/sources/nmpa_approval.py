@@ -21,7 +21,7 @@ from urllib.parse import urljoin, urlparse
 from bs4 import BeautifulSoup
 
 from clinical_monitor.models import NormalizedRecord
-from clinical_monitor.sources.base import BaseSource, run_cleanup_steps
+from clinical_monitor.sources.base import BaseSource, UC_DRIVER_CREATE_LOCK, run_cleanup_steps
 
 
 LIST_URL = "https://www.nmpa.gov.cn/zwfw/zwfwpjfbzs/pjfbzsyp/index.html"
@@ -41,7 +41,6 @@ CONTENT_SELECTORS = (
     "main",
     "body",
 )
-_NMPA_DRIVER_CREATE_LOCK = Lock()
 _NMPA_BROWSER_VERSION_CACHE_LOCK = Lock()
 _NMPA_BROWSER_VERSION_CACHE: dict[str, int] = {}
 MAX_DRIVER_CREATE_ATTEMPTS = 3
@@ -168,7 +167,7 @@ class NMPAApprovalSource(BaseSource):
         profile_dir = Path(tempfile.mkdtemp(prefix="clinical-monitor-nmpa-"))
         started_at = perf_counter()
 
-        with _NMPA_DRIVER_CREATE_LOCK:
+        with UC_DRIVER_CREATE_LOCK:
             try:
                 driver = self._create_driver_with_retries(
                     uc,

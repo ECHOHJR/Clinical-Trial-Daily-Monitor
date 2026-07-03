@@ -71,10 +71,10 @@ def export_daily_report(
     target_date = report_date or date.today()
     database = Database(settings.db_path)
     database.initialize()
-    records = _filter_report_records(
-        database.get_records_by_first_published_date(target_date),
-        settings,
+    visible_records = _filter_visible_sources(
+        database.get_records_by_first_published_date(target_date)
     )
+    records = _filter_report_records(visible_records, settings)
 
     translation_started_at = perf_counter()
     title_translations = build_title_translation_map(records)
@@ -105,7 +105,9 @@ def summarize_daily_report(settings: Settings, report_date: date | None = None) 
     target_date = report_date or date.today()
     database = Database(settings.db_path)
     database.initialize()
-    captured_records = database.get_records_by_first_published_date(target_date)
+    captured_records = _filter_visible_sources(
+        database.get_records_by_first_published_date(target_date)
+    )
     exported_records = _filter_report_records(captured_records, settings)
 
     captured_counts = Counter(record.source for record in captured_records)
@@ -126,6 +128,10 @@ def summarize_daily_report(settings: Settings, report_date: date | None = None) 
         total_exported_count=len(exported_records),
         sources=sources,
     )
+
+
+def _filter_visible_sources(records: list[NormalizedRecord]) -> list[NormalizedRecord]:
+    return [record for record in records if record.source in ALL_SOURCE_NAMES]
 
 
 def _filter_report_records(

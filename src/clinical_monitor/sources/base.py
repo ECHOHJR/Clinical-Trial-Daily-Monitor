@@ -7,6 +7,7 @@ import time
 from abc import ABC, abstractmethod
 from contextlib import contextmanager
 from datetime import date, timedelta
+from threading import Lock
 from typing import Callable, Iterable, Iterator, Sequence, TypeVar
 
 import httpx
@@ -15,6 +16,7 @@ from clinical_monitor.config import Settings
 from clinical_monitor.models import NormalizedRecord, RawPayload
 
 logger = logging.getLogger(__name__)
+UC_DRIVER_CREATE_LOCK = Lock()
 
 T = TypeVar("T")
 
@@ -43,7 +45,6 @@ ALL_SOURCE_NAMES: tuple[str, ...] = (
     "eu_ctis",
     "fda",
     "china_drug_trials",
-    "chictr",
     "cde",
     "nmpa_approval",
     "nmpa_innovation_drug",
@@ -209,7 +210,6 @@ def build_source_registry(settings: Settings) -> dict[str, BaseSource]:
     from .cde import CDESource
     from .fda import FDASource
     from .china_drug_trials import ChinaDrugTrialsSource
-    from .chictr import ChiCTRSource
     from .clinicaltrials_gov import ClinicalTrialsGovSource
     from .eu_ctis import EUCtisSource
     from .nmpa_innovation_drug import NMPAInnovationDrugSource
@@ -220,7 +220,6 @@ def build_source_registry(settings: Settings) -> dict[str, BaseSource]:
         EUCtisSource,
         FDASource,
         ChinaDrugTrialsSource,
-        ChiCTRSource,
         CDESource,
         NMPAApprovalSource,
         NMPAInnovationDrugSource,
